@@ -9,7 +9,7 @@ object MobileGestureMath {
     const val VOLUME_ZONE_RATIO = 0.72f
     const val TABLET_BRIGHTNESS_ZONE_RATIO = 0.22f
     const val TABLET_VOLUME_ZONE_RATIO = 0.78f
-    const val LEFT_TAP_ZONE_RATIO = 0.34f
+    const val LEFT_TAP_ZONE_RATIO = 0.42f
     const val RIGHT_TAP_ZONE_RATIO = 0.68f
     const val TABLET_LEFT_TAP_ZONE_RATIO = 0.28f
     const val TABLET_RIGHT_TAP_ZONE_RATIO = 0.72f

@@ -648,15 +648,12 @@ class DualEngineManager(
         resolved: YouTubeStreamResolver.ResolvedYouTube
     ) {
         // 4 genuinely distinct WebView fallback strategies when native InnerTube stream isn't available:
-        // 1) Desktop www.youtube.com/watch?v=...&app=desktop (full player API, works on embed-disabled news channels, previously verified baseline)
-        // 2) First-party www.youtube.com/embed (preserves cookies, lightweight, bypasses /watch bot walls)
-        // 3) Privacy-enhanced youtube-nocookie.com/embed (bypass when first-party embed/watch hit login walls)
-        // 4) Mobile m.youtube.com/watch with aligned mobile UA (last resort)
+        // 1) First-party www.youtube.com/embed (preserves cookies, ad-light, detects Error 150/101 in <1s)
+        // 2) Privacy-enhanced youtube-nocookie.com/embed (ad-light & bypasses /watch login/tracking walls)
+        // 3) Desktop www.youtube.com/watch?v=...&app=desktop (handles embed-disabled news channels, aggressive ad-skip)
+        // 4) Mobile m.youtube.com/watch with aligned mobile UA (last resort, aggressive ad-skip)
         pendingYoutubeSourceIndex = sourceIndex
         pendingYoutubeFallbackQueue.clear()
-        pendingYoutubeFallbackQueue.addLast(
-            YouTubeFallbackStage.DesktopWatch(resolved.watchUrl, source)
-        )
         val firstPartyEmbedHtml = YouTubeStreamResolver.buildEmbedHtmlWrapper(resolved.videoId, useNoCookie = false)
         if (firstPartyEmbedHtml.isNotBlank()) {
             pendingYoutubeFallbackQueue.addLast(
@@ -669,6 +666,9 @@ class DualEngineManager(
                 YouTubeFallbackStage.EmbedHtml(resolved.videoId, noCookieEmbedHtml, source, useNoCookie = true)
             )
         }
+        pendingYoutubeFallbackQueue.addLast(
+            YouTubeFallbackStage.DesktopWatch(resolved.watchUrl, source)
+        )
         pendingYoutubeFallbackQueue.addLast(
             YouTubeFallbackStage.MobileWatch(resolved.mobileWatchUrl, source)
         )

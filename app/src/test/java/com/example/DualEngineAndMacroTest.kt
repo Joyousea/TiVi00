@@ -929,4 +929,29 @@ class DualEngineAndMacroTest {
         assertEquals("BBC · 2026-12-25", rssList?.videos?.get(0)?.metaText)
         assertEquals("RSS_VID_002", rssList?.videos?.get(1)?.videoId)
     }
+
+    @Test
+    fun `YouTube scripts aggressively skip finite ads, break ad loops, and defer ready signal until real video plays`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val raw = context.assets.open("default_scripts.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val arr = org.json.JSONArray(raw)
+        var ytCount = 0
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val id = obj.optString("id")
+            if (id in setOf("builtin_youtube_live_embed", "builtin_youtube_nocookie_live_embed", "builtin_youtu_be_live_embed")) {
+                ytCount++
+                val js = obj.getString("jsCode")
+                assertTrue(id, js.contains("function isVideoAdActive()"))
+                assertTrue(id, js.contains("isShortAdClip = isFinite(v.duration)"))
+                assertTrue(id, js.contains("v.currentTime = v.duration - 0.05"))
+                assertTrue(id, js.contains("v.playbackRate = 16"))
+                assertTrue(id, js.contains("adPodsSeen >= 4"))
+                assertTrue(id, js.contains("if (!adActive && !v.paused && hasFrame(v))"))
+                assertFalse(id, js.contains("var isLiveNow = !!document.querySelector(\".ytp-live-badge\");"))
+                assertFalse(id, js.contains("""aria-label*="Skip" i"""))
+            }
+        }
+        assertEquals(3, ytCount)
+    }
 }

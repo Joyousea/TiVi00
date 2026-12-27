@@ -242,4 +242,55 @@ class MainActivityTest {
         assertTrue(activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BOOKMARK)))
         Shadows.shadowOf(Looper.getMainLooper()).idle()
     }
+
+    @Test
+    fun `resolveDrawerReturnGroupName restores channel category or active virtual group instead of all`() {
+        val newsCh = Channel(
+            id = "ch_news",
+            name = "BBC News",
+            group = "新闻频道",
+            sources = mutableListOf(StreamSource("https://example.com/news.m3u8", EngineType.EXO, "主线")),
+            sourceType = SourceType.CUSTOM
+        )
+        val sportCh = Channel(
+            id = "ch_sport",
+            name = "Sports HD",
+            group = "体育频道",
+            sources = mutableListOf(StreamSource("https://example.com/sport.m3u8", EngineType.EXO, "主线")),
+            sourceType = SourceType.CUSTOM
+        )
+        val groups = listOf(
+            MainActivity.GROUP_ALL,
+            MainActivity.GROUP_FAVORITES,
+            MainActivity.GROUP_RECENTS,
+            "新闻频道",
+            "体育频道"
+        )
+
+        // From All Channels -> return to the channel's own category
+        assertEquals(
+            "新闻频道",
+            MainActivity.resolveDrawerReturnGroupName(newsCh, MainActivity.GROUP_ALL, groups, emptySet(), emptyList())
+        )
+        // From Favorites while playing a favorited channel -> stay in Favorites
+        assertEquals(
+            MainActivity.GROUP_FAVORITES,
+            MainActivity.resolveDrawerReturnGroupName(newsCh, MainActivity.GROUP_FAVORITES, groups, setOf("ch_news"), emptyList())
+        )
+        // Switched to a channel outside the previously browsed group -> return to new channel's category
+        assertEquals(
+            "体育频道",
+            MainActivity.resolveDrawerReturnGroupName(sportCh, "新闻频道", groups, emptySet(), emptyList())
+        )
+        // Fallback when channel's group is absent -> All Channels
+        assertEquals(
+            MainActivity.GROUP_ALL,
+            MainActivity.resolveDrawerReturnGroupName(sportCh, null, listOf(MainActivity.GROUP_ALL, "新闻频道"), emptySet(), emptyList())
+        )
+        // Explicit preferAllGroup override still works
+        assertEquals(
+            MainActivity.GROUP_ALL,
+            MainActivity.resolveDrawerReturnGroupName(newsCh, "新闻频道", groups, emptySet(), emptyList(), preferAllGroup = true)
+        )
+    }
 }

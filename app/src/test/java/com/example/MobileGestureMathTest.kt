@@ -18,6 +18,8 @@ class MobileGestureMathTest {
     fun `classifyTapZone keeps left drawer zone and splits center and right`() {
         val width = 1000
         assertEquals(MobileGestureMath.TapZone.LEFT_DRAWER, MobileGestureMath.classifyTapZone(320f, width))
+        assertEquals(MobileGestureMath.TapZone.LEFT_DRAWER, MobileGestureMath.classifyTapZone(400f, width))
+        assertEquals(MobileGestureMath.TapZone.CENTER_CONTROLS, MobileGestureMath.classifyTapZone(400f, width, isTablet = true))
         assertEquals(MobileGestureMath.TapZone.CENTER_CONTROLS, MobileGestureMath.classifyTapZone(500f, width))
         assertEquals(MobileGestureMath.TapZone.RIGHT_CONTROLS, MobileGestureMath.classifyTapZone(850f, width))
     }

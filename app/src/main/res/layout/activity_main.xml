@@ -1390,15 +1390,15 @@
 
     </FrameLayout>
 
-    <!-- Full-Screen Dimmed APTV Pro Control Center + Live Telemetry + Sliders + LAN QR Sheet -->
+    <!-- Full-Screen Apple Liquid Glass Control Center Sheet -->
     <FrameLayout
         android:id="@+id/manageDialogOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@color/apple_scrim"
+        android:background="@color/apple_liquid_scrim"
         android:clickable="true"
         android:focusable="false"
-        android:padding="14dp"
+        android:padding="12dp"
         android:visibility="gone">
 
         <ScrollView
@@ -1415,30 +1415,31 @@
 
             <LinearLayout
                 android:id="@+id/manageDialogCard"
-                android:layout_width="680dp"
+                android:layout_width="620dp"
                 android:layout_height="wrap_content"
-                android:background="@drawable/bg_glass_panel"
+                android:background="@drawable/bg_liquid_glass_panel"
                 android:clickable="true"
-                android:elevation="18dp"
+                android:elevation="20dp"
                 android:focusable="false"
                 android:orientation="vertical"
-                android:paddingHorizontal="18dp"
-                android:paddingTop="14dp"
-                android:paddingBottom="16dp">
+                android:paddingHorizontal="14dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="12dp">
 
-                <!-- Header Strip: Title + Live Stats + Close -->
+                <!-- Compact Header Strip: Live Dot + Title + Stats Pill + Done Pill -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
-                    android:paddingBottom="10dp">
+                    android:paddingBottom="6dp">
 
                     <View
                         android:layout_width="7dp"
                         android:layout_height="7dp"
-                        android:layout_marginEnd="8dp"
-                        android:background="@drawable/bg_live_red_dot" />
+                        android:layout_marginStart="4dp"
+                        android:layout_marginEnd="7dp"
+                        android:background="@drawable/bg_live_dot" />
 
                     <TextView
                         android:layout_width="wrap_content"
@@ -1448,33 +1449,40 @@
                         android:maxLines="1"
                         android:text="控制中心"
                         android:textColor="@color/white"
-                        android:textSize="18sp"
+                        android:textSize="16sp"
                         android:textStyle="bold" />
 
                     <TextView
                         android:id="@+id/tvManageStats"
-                        android:layout_width="0dp"
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="10dp"
-                        android:layout_weight="1"
+                        android:layout_marginStart="8dp"
+                        android:background="@drawable/bg_liquid_glass_chip"
                         android:ellipsize="end"
                         android:fontFamily="@font/inter"
                         android:fontFeatureSettings="tnum"
                         android:maxLines="1"
+                        android:paddingHorizontal="8dp"
+                        android:paddingVertical="3dp"
                         android:text="准备就绪"
                         android:textColor="@color/tivi_text_secondary"
-                        android:textSize="11.5sp" />
+                        android:textSize="10.5sp" />
+
+                    <View
+                        android:layout_width="0dp"
+                        android:layout_height="1dp"
+                        android:layout_weight="1" />
 
                     <Button
                         android:id="@+id/btnCloseManage"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:background="@drawable/bg_focus_button"
+                        android:background="@drawable/bg_liquid_glass_pill"
                         android:focusable="true"
                         android:focusableInTouchMode="true"
                         android:fontFamily="@font/inter"
                         android:minHeight="48dp"
-                        android:minWidth="72dp"
+                        android:minWidth="64dp"
                         android:nextFocusDown="@id/btnManagePickSource"
                         android:nextFocusLeft="@id/btnManageReload"
                         android:nextFocusUp="@id/btnResetDefaults"
@@ -1482,25 +1490,26 @@
                         android:text="完成"
                         android:textAllCaps="false"
                         android:textColor="@color/selector_apple_button_text"
-                        android:textSize="12.5sp"
+                        android:textSize="12sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <!-- Zone 1: Live Now-Playing & Diagnostics Strip -->
+                <!-- Zone 1: Compact Now-Playing & Signal Diagnostics Capsule -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="12dp"
-                    android:background="@drawable/bg_cc_section"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_liquid_glass_module"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
-                    android:paddingHorizontal="12dp"
-                    android:paddingVertical="8dp">
+                    android:paddingStart="10dp"
+                    android:paddingEnd="6dp"
+                    android:paddingVertical="4dp">
 
                     <TextView
                         android:id="@+id/ivManageChannelLogo"
-                        android:layout_width="36dp"
-                        android:layout_height="36dp"
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
                         android:background="@drawable/bg_logo_badge"
                         android:contentDescription="@null"
                         android:gravity="center" />
@@ -1508,7 +1517,7 @@
                     <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="10dp"
+                        android:layout_marginStart="9dp"
                         android:layout_weight="1"
                         android:orientation="vertical">
 
@@ -1527,23 +1536,23 @@
                                 android:maxLines="1"
                                 android:text="当前未播放"
                                 android:textColor="@color/white"
-                                android:textSize="13.5sp"
+                                android:textSize="13sp"
                                 android:textStyle="bold" />
 
                             <TextView
                                 android:id="@+id/tvManageHealthPill"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginStart="8dp"
-                                android:background="@drawable/bg_badge_pill"
+                                android:layout_marginStart="6dp"
+                                android:background="@drawable/bg_liquid_glass_chip"
                                 android:fontFamily="@font/inter"
                                 android:fontFeatureSettings="tnum"
                                 android:maxLines="1"
                                 android:paddingHorizontal="7dp"
-                                android:paddingVertical="2dp"
+                                android:paddingVertical="1.5dp"
                                 android:text="待测速"
                                 android:textColor="@color/tivi_accent_blue_soft"
-                                android:textSize="10sp"
+                                android:textSize="9.5sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
 
@@ -1551,26 +1560,26 @@
                             android:id="@+id/tvManageNowPlaying"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
+                            android:layout_marginTop="1dp"
                             android:ellipsize="end"
                             android:fontFamily="@font/inter"
                             android:fontFeatureSettings="tnum"
                             android:maxLines="1"
                             android:text="等待连接直播信号..."
                             android:textColor="@color/tivi_text_secondary"
-                            android:textSize="11sp" />
+                            android:textSize="10.5sp" />
                     </LinearLayout>
 
                     <Button
                         android:id="@+id/btnManagePickSource"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:background="@drawable/bg_focus_button"
+                        android:layout_marginStart="6dp"
+                        android:background="@drawable/bg_liquid_glass_pill"
                         android:focusable="true"
                         android:fontFamily="@font/inter"
                         android:minHeight="48dp"
-                        android:minWidth="58dp"
+                        android:minWidth="56dp"
                         android:nextFocusDown="@id/btnManageRatio"
                         android:nextFocusRight="@id/btnManageReload"
                         android:nextFocusUp="@id/btnCloseManage"
@@ -1578,58 +1587,63 @@
                         android:text="选线"
                         android:textAllCaps="false"
                         android:textColor="@color/selector_apple_button_text"
-                        android:textSize="12sp"
+                        android:textSize="11.5sp"
                         android:textStyle="bold" />
 
                     <ImageButton
                         android:id="@+id/btnManageReload"
                         android:layout_width="48dp"
                         android:layout_height="48dp"
-                        android:layout_marginStart="4dp"
-                        android:background="@drawable/bg_focus_button"
+                        android:layout_marginStart="2dp"
+                        android:background="@drawable/bg_liquid_glass_circle"
                         android:contentDescription="刷新当前频道信号"
                         android:focusable="true"
                         android:nextFocusDown="@id/btnManageDecoder"
                         android:nextFocusLeft="@id/btnManagePickSource"
                         android:nextFocusRight="@id/btnCloseManage"
                         android:nextFocusUp="@id/btnCloseManage"
-                        android:padding="14dp"
+                        android:padding="15dp"
                         android:scaleType="centerInside"
                         android:src="@drawable/ic_apple_reload" />
                 </LinearLayout>
 
-                <!-- Zone 2: Responsive 2-Column Main Body -->
+                <!-- Zone 2: Balanced Symmetrical 2-Column Liquid Glass Control Grid -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:baselineAligned="false"
                     android:orientation="horizontal">
 
-                    <!-- Left Column: Playback Engine Tiles, Mute/PiP, Sliders, Sleep Timer -->
+                    <!-- Left Column: Playback/Quality Module + Sliders + Segmented Sleep Timer -->
                     <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1.18"
+                        android:layout_weight="1.26"
                         android:orientation="vertical"
-                        android:paddingEnd="12dp">
+                        android:paddingEnd="8dp">
 
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:background="@drawable/bg_cc_section"
+                            android:background="@drawable/bg_liquid_glass_module"
                             android:orientation="vertical"
-                            android:padding="10dp">
+                            android:paddingHorizontal="8dp"
+                            android:paddingTop="8dp"
+                            android:paddingBottom="6dp">
 
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginBottom="6dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_marginBottom="3dp"
                                 android:fontFamily="@font/inter"
-                                android:text="播放与解码"
+                                android:letterSpacing="0.02"
+                                android:text="播放与画质"
                                 android:textColor="@color/tivi_text_muted"
-                                android:textSize="10.5sp"
+                                android:textSize="10sp"
                                 android:textStyle="bold" />
 
+                            <!-- Row 1: Ratio | Decoder | Mute -->
                             <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
@@ -1640,7 +1654,7 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:background="@drawable/bg_focus_button"
+                                    android:background="@drawable/bg_liquid_glass_tile"
                                     android:ellipsize="end"
                                     android:focusable="true"
                                     android:focusableInTouchMode="true"
@@ -1650,20 +1664,20 @@
                                     android:nextFocusDown="@id/btnManageWebRender"
                                     android:nextFocusRight="@id/btnManageDecoder"
                                     android:nextFocusUp="@id/btnManagePickSource"
-                                    android:paddingHorizontal="6dp"
+                                    android:paddingHorizontal="4dp"
                                     android:text="画面比例"
                                     android:textAllCaps="false"
                                     android:textColor="@color/selector_apple_button_text"
-                                    android:textSize="11.5sp"
+                                    android:textSize="11sp"
                                     android:textStyle="bold" />
 
                                 <Button
                                     android:id="@+id/btnManageDecoder"
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
-                                    android:layout_marginStart="6dp"
+                                    android:layout_marginStart="5dp"
                                     android:layout_weight="1"
-                                    android:background="@drawable/bg_focus_button"
+                                    android:background="@drawable/bg_liquid_glass_tile"
                                     android:ellipsize="end"
                                     android:focusable="true"
                                     android:focusableInTouchMode="true"
@@ -1672,20 +1686,43 @@
                                     android:minHeight="48dp"
                                     android:nextFocusDown="@id/btnManageWebSniff"
                                     android:nextFocusLeft="@id/btnManageRatio"
-                                    android:nextFocusRight="@id/btnToggleRawMode"
+                                    android:nextFocusRight="@id/btnManageMute"
                                     android:nextFocusUp="@id/btnManageReload"
-                                    android:paddingHorizontal="6dp"
-                                    android:text="解码切换"
+                                    android:paddingHorizontal="4dp"
+                                    android:text="硬解"
                                     android:textAllCaps="false"
                                     android:textColor="@color/selector_apple_button_text"
-                                    android:textSize="11.5sp"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+
+                                <Button
+                                    android:id="@+id/btnManageMute"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="5dp"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_liquid_glass_tile"
+                                    android:ellipsize="end"
+                                    android:focusable="true"
+                                    android:fontFamily="@font/inter"
+                                    android:maxLines="1"
+                                    android:minHeight="48dp"
+                                    android:nextFocusDown="@id/btnManagePip"
+                                    android:nextFocusLeft="@id/btnManageDecoder"
+                                    android:nextFocusRight="@id/btnToggleRawMode"
+                                    android:nextFocusUp="@id/btnManageReload"
+                                    android:paddingHorizontal="4dp"
+                                    android:text="声音：开"
+                                    android:textAllCaps="false"
+                                    android:textColor="@color/selector_apple_button_text"
+                                    android:textSize="11sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
 
+                            <!-- Row 2: WebRender | WebSniff | PiP -->
                             <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
                                 android:orientation="horizontal">
 
                                 <Button
@@ -1693,103 +1730,75 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:background="@drawable/bg_focus_button"
+                                    android:background="@drawable/bg_liquid_glass_tile"
                                     android:ellipsize="end"
                                     android:focusable="true"
                                     android:focusableInTouchMode="true"
                                     android:fontFamily="@font/inter"
                                     android:maxLines="1"
                                     android:minHeight="48dp"
-                                    android:nextFocusDown="@id/btnManageMute"
+                                    android:nextFocusDown="@id/btnManageYtQuality"
                                     android:nextFocusRight="@id/btnManageWebSniff"
                                     android:nextFocusUp="@id/btnManageRatio"
-                                    android:paddingHorizontal="6dp"
-                                    android:text="网页：硬件层"
+                                    android:paddingHorizontal="4dp"
+                                    android:text="网页：硬件"
                                     android:textAllCaps="false"
                                     android:textColor="@color/selector_apple_button_text"
-                                    android:textSize="11sp"
+                                    android:textSize="10.5sp"
                                     android:textStyle="bold" />
 
                                 <Button
                                     android:id="@+id/btnManageWebSniff"
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
-                                    android:layout_marginStart="6dp"
+                                    android:layout_marginStart="5dp"
                                     android:layout_weight="1"
-                                    android:background="@drawable/bg_focus_button"
+                                    android:background="@drawable/bg_liquid_glass_tile"
                                     android:ellipsize="end"
                                     android:focusable="true"
                                     android:focusableInTouchMode="true"
                                     android:fontFamily="@font/inter"
                                     android:maxLines="1"
                                     android:minHeight="48dp"
-                                    android:nextFocusDown="@id/btnManagePip"
+                                    android:nextFocusDown="@id/btnManagePlaylist"
                                     android:nextFocusLeft="@id/btnManageWebRender"
-                                    android:nextFocusRight="@id/btnToggleRawMode"
+                                    android:nextFocusRight="@id/btnManagePip"
                                     android:nextFocusUp="@id/btnManageDecoder"
-                                    android:paddingHorizontal="6dp"
+                                    android:paddingHorizontal="4dp"
                                     android:text="抓流：关"
                                     android:textAllCaps="false"
                                     android:textColor="@color/selector_apple_button_text"
-                                    android:textSize="11sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
-                                android:orientation="horizontal">
-
-                                <Button
-                                    android:id="@+id/btnManageMute"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:background="@drawable/bg_focus_button"
-                                    android:ellipsize="end"
-                                    android:focusable="true"
-                                    android:fontFamily="@font/inter"
-                                    android:maxLines="1"
-                                    android:minHeight="48dp"
-                                    android:nextFocusDown="@id/btnManageYtQuality"
-                                    android:nextFocusRight="@id/btnManagePip"
-                                    android:nextFocusUp="@id/btnManageWebRender"
-                                    android:paddingHorizontal="6dp"
-                                    android:text="声音：开"
-                                    android:textAllCaps="false"
-                                    android:textColor="@color/selector_apple_button_text"
-                                    android:textSize="11.5sp"
+                                    android:textSize="10.5sp"
                                     android:textStyle="bold" />
 
                                 <Button
                                     android:id="@+id/btnManagePip"
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
-                                    android:layout_marginStart="6dp"
+                                    android:layout_marginStart="5dp"
                                     android:layout_weight="1"
-                                    android:background="@drawable/bg_focus_button"
+                                    android:background="@drawable/bg_liquid_glass_tile"
                                     android:ellipsize="end"
                                     android:focusable="true"
                                     android:fontFamily="@font/inter"
                                     android:maxLines="1"
                                     android:minHeight="48dp"
                                     android:nextFocusDown="@id/btnManagePlaylist"
-                                    android:nextFocusLeft="@id/btnManageMute"
+                                    android:nextFocusLeft="@id/btnManageWebSniff"
                                     android:nextFocusRight="@id/btnSyncNow"
-                                    android:nextFocusUp="@id/btnManageWebSniff"
-                                    android:paddingHorizontal="6dp"
+                                    android:nextFocusUp="@id/btnManageMute"
+                                    android:paddingHorizontal="4dp"
                                     android:text="画中画"
                                     android:textAllCaps="false"
                                     android:textColor="@color/selector_apple_button_text"
-                                    android:textSize="11.5sp"
+                                    android:textSize="11sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
 
+                            <!-- Row 3: YT Quality | YT Playlist -->
                             <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
                                 android:orientation="horizontal">
 
                                 <Button
@@ -1797,7 +1806,7 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:background="@drawable/bg_focus_button"
+                                    android:background="@drawable/bg_liquid_glass_tile"
                                     android:ellipsize="end"
                                     android:focusable="true"
                                     android:fontFamily="@font/inter"
@@ -1805,7 +1814,7 @@
                                     android:minHeight="48dp"
                                     android:nextFocusDown="@id/btnManageRecord"
                                     android:nextFocusRight="@id/btnManagePlaylist"
-                                    android:nextFocusUp="@id/btnManageMute"
+                                    android:nextFocusUp="@id/btnManageWebRender"
                                     android:paddingHorizontal="6dp"
                                     android:text="YT 画质：自动"
                                     android:textAllCaps="false"
@@ -1817,9 +1826,9 @@
                                     android:id="@+id/btnManagePlaylist"
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
-                                    android:layout_marginStart="6dp"
+                                    android:layout_marginStart="5dp"
                                     android:layout_weight="1"
-                                    android:background="@drawable/bg_focus_button"
+                                    android:background="@drawable/bg_liquid_glass_tile"
                                     android:ellipsize="end"
                                     android:focusable="true"
                                     android:fontFamily="@font/inter"
@@ -1827,8 +1836,8 @@
                                     android:minHeight="48dp"
                                     android:nextFocusDown="@id/btnManageDvrLibrary"
                                     android:nextFocusLeft="@id/btnManageYtQuality"
-                                    android:nextFocusRight="@id/btnSyncNow"
-                                    android:nextFocusUp="@id/btnManagePip"
+                                    android:nextFocusRight="@id/btnManageResetHealth"
+                                    android:nextFocusUp="@id/btnManageWebSniff"
                                     android:paddingHorizontal="6dp"
                                     android:text="YT 选集"
                                     android:textAllCaps="false"
@@ -1837,10 +1846,10 @@
                                     android:textStyle="bold" />
                             </LinearLayout>
 
+                            <!-- Row 4: DVR Record | DVR Library -->
                             <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
                                 android:orientation="horizontal">
 
                                 <Button
@@ -1848,7 +1857,7 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:background="@drawable/bg_focus_button"
+                                    android:background="@drawable/bg_liquid_glass_tile"
                                     android:ellipsize="end"
                                     android:focusable="true"
                                     android:fontFamily="@font/inter"
@@ -1861,16 +1870,16 @@
                                     android:text="● 即时录制"
                                     android:textAllCaps="false"
                                     android:textColor="@color/selector_apple_button_text"
-                                    android:textSize="11.5sp"
+                                    android:textSize="11sp"
                                     android:textStyle="bold" />
 
                                 <Button
                                     android:id="@+id/btnManageDvrLibrary"
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
-                                    android:layout_marginStart="6dp"
+                                    android:layout_marginStart="5dp"
                                     android:layout_weight="1"
-                                    android:background="@drawable/bg_focus_button"
+                                    android:background="@drawable/bg_liquid_glass_tile"
                                     android:ellipsize="end"
                                     android:focusable="true"
                                     android:fontFamily="@font/inter"
@@ -1878,26 +1887,26 @@
                                     android:minHeight="48dp"
                                     android:nextFocusDown="@id/btnSleep30"
                                     android:nextFocusLeft="@id/btnManageRecord"
-                                    android:nextFocusRight="@id/btnSyncNow"
+                                    android:nextFocusRight="@id/btnOpenNativeImport"
                                     android:nextFocusUp="@id/btnManagePlaylist"
                                     android:paddingHorizontal="6dp"
                                     android:text="录制库 / 存储"
                                     android:textAllCaps="false"
                                     android:textColor="@color/selector_apple_button_text"
-                                    android:textSize="11.5sp"
+                                    android:textSize="11sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
                         </LinearLayout>
 
-                        <!-- Sliders: Volume & Brightness -->
+                        <!-- Sliders Module: Apple Liquid Glass Capsule Bars -->
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:background="@drawable/bg_cc_section"
+                            android:layout_marginTop="7dp"
+                            android:background="@drawable/bg_liquid_glass_module"
                             android:orientation="vertical"
                             android:paddingHorizontal="10dp"
-                            android:paddingVertical="8dp">
+                            android:paddingVertical="6dp">
 
                             <LinearLayout
                                 android:layout_width="match_parent"
@@ -1906,8 +1915,8 @@
                                 android:orientation="horizontal">
 
                                 <ImageView
-                                    android:layout_width="15dp"
-                                    android:layout_height="15dp"
+                                    android:layout_width="14dp"
+                                    android:layout_height="14dp"
                                     android:contentDescription="@null"
                                     android:src="@drawable/ic_apple_volume_on" />
 
@@ -1918,32 +1927,33 @@
                                     android:layout_marginHorizontal="6dp"
                                     android:layout_weight="1"
                                     android:max="100"
-                                    android:minHeight="32dp"
-                                    android:progressDrawable="@drawable/bg_gesture_progress"
+                                    android:maxHeight="8dp"
+                                    android:minHeight="30dp"
+                                    android:progressDrawable="@drawable/bg_liquid_glass_slider"
+                                    android:splitTrack="false"
                                     android:thumbTint="@color/white" />
 
                                 <TextView
                                     android:id="@+id/tvManageVolValue"
-                                    android:layout_width="34dp"
+                                    android:layout_width="32dp"
                                     android:layout_height="wrap_content"
                                     android:fontFamily="@font/inter"
                                     android:fontFeatureSettings="tnum"
                                     android:gravity="end"
                                     android:text="50%"
                                     android:textColor="@color/tivi_text_secondary"
-                                    android:textSize="11sp" />
+                                    android:textSize="10.5sp" />
                             </LinearLayout>
 
                             <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="4dp"
                                 android:gravity="center_vertical"
                                 android:orientation="horizontal">
 
                                 <ImageView
-                                    android:layout_width="15dp"
-                                    android:layout_height="15dp"
+                                    android:layout_width="14dp"
+                                    android:layout_height="14dp"
                                     android:contentDescription="@null"
                                     android:src="@drawable/ic_mobile_brightness" />
 
@@ -1954,38 +1964,43 @@
                                     android:layout_marginHorizontal="6dp"
                                     android:layout_weight="1"
                                     android:max="100"
-                                    android:minHeight="32dp"
-                                    android:progressDrawable="@drawable/bg_gesture_progress"
+                                    android:maxHeight="8dp"
+                                    android:minHeight="30dp"
+                                    android:progressDrawable="@drawable/bg_liquid_glass_slider"
+                                    android:splitTrack="false"
                                     android:thumbTint="@color/white" />
 
                                 <TextView
                                     android:id="@+id/tvManageBrightValue"
-                                    android:layout_width="34dp"
+                                    android:layout_width="32dp"
                                     android:layout_height="wrap_content"
                                     android:fontFamily="@font/inter"
                                     android:fontFeatureSettings="tnum"
                                     android:gravity="end"
                                     android:text="60%"
                                     android:textColor="@color/tivi_text_secondary"
-                                    android:textSize="11sp" />
+                                    android:textSize="10.5sp" />
                             </LinearLayout>
                         </LinearLayout>
 
-                        <!-- Sleep Timer Bar -->
+                        <!-- Segmented Liquid Glass Sleep Timer Module -->
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:background="@drawable/bg_cc_section"
+                            android:layout_marginTop="7dp"
+                            android:background="@drawable/bg_liquid_glass_module"
                             android:orientation="vertical"
-                            android:padding="8dp">
+                            android:paddingHorizontal="8dp"
+                            android:paddingTop="6dp"
+                            android:paddingBottom="6dp">
 
                             <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginBottom="4dp"
+                                android:layout_marginBottom="2dp"
                                 android:gravity="center_vertical"
-                                android:orientation="horizontal">
+                                android:orientation="horizontal"
+                                android:paddingHorizontal="4dp">
 
                                 <TextView
                                     android:layout_width="0dp"
@@ -1994,7 +2009,7 @@
                                     android:fontFamily="@font/inter"
                                     android:text="定时关闭"
                                     android:textColor="@color/tivi_text_muted"
-                                    android:textSize="10.5sp"
+                                    android:textSize="10sp"
                                     android:textStyle="bold" />
 
                                 <TextView
@@ -2005,7 +2020,221 @@
                                     android:fontFeatureSettings="tnum"
                                     android:text="未开启"
                                     android:textColor="@color/tivi_accent_blue_soft"
+                                    android:textSize="10sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:background="@drawable/bg_liquid_glass_tray"
+                                android:orientation="horizontal"
+                                android:paddingHorizontal="3dp">
+
+                                <Button
+                                    android:id="@+id/btnSleepOff"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_liquid_glass_segment_active"
+                                    android:focusable="true"
+                                    android:fontFamily="@font/inter"
+                                    android:minHeight="48dp"
+                                    android:paddingHorizontal="2dp"
+                                    android:text="关闭"
+                                    android:textAllCaps="false"
+                                    android:textColor="@color/selector_apple_button_text"
                                     android:textSize="10.5sp"
+                                    android:textStyle="bold" />
+
+                                <Button
+                                    android:id="@+id/btnSleep15"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="2dp"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_liquid_glass_segment"
+                                    android:focusable="true"
+                                    android:fontFamily="@font/inter"
+                                    android:minHeight="48dp"
+                                    android:paddingHorizontal="2dp"
+                                    android:text="15m"
+                                    android:textAllCaps="false"
+                                    android:textColor="@color/selector_apple_button_text"
+                                    android:textSize="10.5sp"
+                                    android:textStyle="bold" />
+
+                                <Button
+                                    android:id="@+id/btnSleep30"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="2dp"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_liquid_glass_segment"
+                                    android:focusable="true"
+                                    android:fontFamily="@font/inter"
+                                    android:minHeight="48dp"
+                                    android:paddingHorizontal="2dp"
+                                    android:text="30m"
+                                    android:textAllCaps="false"
+                                    android:textColor="@color/selector_apple_button_text"
+                                    android:textSize="10.5sp"
+                                    android:textStyle="bold" />
+
+                                <Button
+                                    android:id="@+id/btnSleep60"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="2dp"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_liquid_glass_segment"
+                                    android:focusable="true"
+                                    android:fontFamily="@font/inter"
+                                    android:minHeight="48dp"
+                                    android:nextFocusRight="@id/btnResetDefaults"
+                                    android:paddingHorizontal="2dp"
+                                    android:text="60m"
+                                    android:textAllCaps="false"
+                                    android:textColor="@color/selector_apple_button_text"
+                                    android:textSize="10.5sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- Right Column: Compact LAN QR Card + Unified Source & Maintenance Module -->
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="0.94"
+                        android:orientation="vertical">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_liquid_glass_module"
+                            android:gravity="center_horizontal"
+                            android:orientation="vertical"
+                            android:paddingHorizontal="10dp"
+                            android:paddingTop="10dp"
+                            android:paddingBottom="8dp">
+
+                            <ImageView
+                                android:id="@+id/ivQrCode"
+                                android:layout_width="86dp"
+                                android:layout_height="86dp"
+                                android:background="@drawable/bg_liquid_glass_qr_well"
+                                android:contentDescription="局域网管理二维码"
+                                android:elevation="4dp"
+                                android:padding="6dp" />
+
+                            <TextView
+                                android:id="@+id/tvServerUrl"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="7dp"
+                                android:background="@drawable/bg_liquid_glass_chip"
+                                android:clickable="true"
+                                android:ellipsize="middle"
+                                android:focusable="true"
+                                android:fontFamily="@font/inter"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="center"
+                                android:maxLines="1"
+                                android:minHeight="32dp"
+                                android:paddingHorizontal="8dp"
+                                android:paddingVertical="5dp"
+                                android:text="正在启动局域网服务..."
+                                android:textColor="@color/white"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvManageHint"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="3dp"
+                                android:ellipsize="end"
+                                android:fontFamily="@font/inter"
+                                android:gravity="center"
+                                android:maxLines="1"
+                                android:text="同 Wi-Fi 扫码或点链接复制"
+                                android:textColor="@color/tivi_text_muted"
+                                android:textSize="9.5sp" />
+                        </LinearLayout>
+
+                        <!-- Unified Source & Maintenance Liquid Glass Module -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="7dp"
+                            android:background="@drawable/bg_liquid_glass_module"
+                            android:orientation="vertical"
+                            android:paddingHorizontal="8dp"
+                            android:paddingTop="8dp"
+                            android:paddingBottom="6dp">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="4dp"
+                                android:layout_marginBottom="3dp"
+                                android:fontFamily="@font/inter"
+                                android:letterSpacing="0.02"
+                                android:text="源与维护"
+                                android:textColor="@color/tivi_text_muted"
+                                android:textSize="10sp"
+                                android:textStyle="bold" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="horizontal">
+
+                                <Button
+                                    android:id="@+id/btnToggleRawMode"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_liquid_glass_tile"
+                                    android:ellipsize="end"
+                                    android:focusable="true"
+                                    android:focusableInTouchMode="true"
+                                    android:fontFamily="@font/inter"
+                                    android:maxLines="1"
+                                    android:minHeight="48dp"
+                                    android:nextFocusDown="@id/btnManageResetHealth"
+                                    android:nextFocusLeft="@id/btnManageMute"
+                                    android:nextFocusRight="@id/btnSyncNow"
+                                    android:nextFocusUp="@id/btnCloseManage"
+                                    android:paddingHorizontal="4dp"
+                                    android:text="原网页：关"
+                                    android:textAllCaps="false"
+                                    android:textColor="@color/selector_apple_button_text"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+
+                                <Button
+                                    android:id="@+id/btnSyncNow"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="5dp"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_liquid_glass_tile"
+                                    android:ellipsize="end"
+                                    android:focusable="true"
+                                    android:focusableInTouchMode="true"
+                                    android:fontFamily="@font/inter"
+                                    android:maxLines="1"
+                                    android:minHeight="48dp"
+                                    android:nextFocusDown="@id/btnRestoreBuiltinSources"
+                                    android:nextFocusLeft="@id/btnToggleRawMode"
+                                    android:nextFocusUp="@id/btnCloseManage"
+                                    android:paddingHorizontal="4dp"
+                                    android:text="同步订阅"
+                                    android:textAllCaps="false"
+                                    android:textColor="@color/selector_apple_button_text"
+                                    android:textSize="11sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
 
@@ -2015,246 +2244,89 @@
                                 android:orientation="horizontal">
 
                                 <Button
-                                    android:id="@+id/btnSleepOff"
+                                    android:id="@+id/btnManageResetHealth"
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:background="@drawable/bg_focus_button"
+                                    android:background="@drawable/bg_liquid_glass_tile"
+                                    android:ellipsize="end"
                                     android:focusable="true"
                                     android:fontFamily="@font/inter"
+                                    android:maxLines="1"
                                     android:minHeight="48dp"
-                                    android:paddingHorizontal="2dp"
-                                    android:text="关闭"
+                                    android:nextFocusDown="@id/btnOpenNativeImport"
+                                    android:nextFocusLeft="@id/btnManagePlaylist"
+                                    android:nextFocusRight="@id/btnRestoreBuiltinSources"
+                                    android:nextFocusUp="@id/btnToggleRawMode"
+                                    android:paddingHorizontal="4dp"
+                                    android:text="重置测速"
                                     android:textAllCaps="false"
                                     android:textColor="@color/selector_apple_button_text"
                                     android:textSize="11sp"
                                     android:textStyle="bold" />
 
                                 <Button
-                                    android:id="@+id/btnSleep15"
+                                    android:id="@+id/btnRestoreBuiltinSources"
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_marginStart="5dp"
                                     android:layout_weight="1"
-                                    android:background="@drawable/bg_focus_button"
+                                    android:background="@drawable/bg_liquid_glass_tile"
+                                    android:ellipsize="end"
                                     android:focusable="true"
+                                    android:focusableInTouchMode="true"
                                     android:fontFamily="@font/inter"
+                                    android:maxLines="1"
                                     android:minHeight="48dp"
-                                    android:paddingHorizontal="2dp"
-                                    android:text="15m"
-                                    android:textAllCaps="false"
-                                    android:textColor="@color/selector_apple_button_text"
-                                    android:textSize="11sp"
-                                    android:textStyle="bold" />
-
-                                <Button
-                                    android:id="@+id/btnSleep30"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginStart="5dp"
-                                    android:layout_weight="1"
-                                    android:background="@drawable/bg_focus_button"
-                                    android:focusable="true"
-                                    android:fontFamily="@font/inter"
-                                    android:minHeight="48dp"
-                                    android:paddingHorizontal="2dp"
-                                    android:text="30m"
-                                    android:textAllCaps="false"
-                                    android:textColor="@color/selector_apple_button_text"
-                                    android:textSize="11sp"
-                                    android:textStyle="bold" />
-
-                                <Button
-                                    android:id="@+id/btnSleep60"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginStart="5dp"
-                                    android:layout_weight="1"
-                                    android:background="@drawable/bg_focus_button"
-                                    android:focusable="true"
-                                    android:fontFamily="@font/inter"
-                                    android:minHeight="48dp"
-                                    android:paddingHorizontal="2dp"
-                                    android:text="60m"
+                                    android:nextFocusDown="@id/btnOpenNativeImport"
+                                    android:nextFocusLeft="@id/btnManageResetHealth"
+                                    android:nextFocusUp="@id/btnSyncNow"
+                                    android:paddingHorizontal="4dp"
+                                    android:text="恢复内置"
                                     android:textAllCaps="false"
                                     android:textColor="@color/selector_apple_button_text"
                                     android:textSize="11sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
-                        </LinearLayout>
-                    </LinearLayout>
 
-                    <!-- Right Column: Compact Copyable LAN QR + Source & Maintenance Actions -->
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="0.92"
-                        android:orientation="vertical">
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:background="@drawable/bg_cc_section"
-                            android:gravity="center_horizontal"
-                            android:orientation="vertical"
-                            android:padding="10dp">
-
-                            <ImageView
-                                android:id="@+id/ivQrCode"
-                                android:layout_width="104dp"
-                                android:layout_height="104dp"
-                                android:background="@drawable/bg_qr_frame"
-                                android:contentDescription="局域网管理二维码"
-                                android:elevation="3dp"
-                                android:padding="7dp" />
-
-                            <TextView
-                                android:id="@+id/tvServerUrl"
+                            <Button
+                                android:id="@+id/btnOpenNativeImport"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="8dp"
-                                android:background="@drawable/bg_badge_pill"
-                                android:clickable="true"
-                                android:ellipsize="middle"
+                                android:background="@drawable/bg_liquid_glass_primary"
                                 android:focusable="true"
+                                android:focusableInTouchMode="true"
                                 android:fontFamily="@font/inter"
-                                android:fontFeatureSettings="tnum"
-                                android:gravity="center"
                                 android:maxLines="1"
-                                android:minHeight="36dp"
-                                android:paddingHorizontal="10dp"
-                                android:paddingVertical="6dp"
-                                android:text="正在启动局域网服务..."
+                                android:minHeight="48dp"
+                                android:nextFocusDown="@id/btnResetDefaults"
+                                android:nextFocusLeft="@id/btnManageDvrLibrary"
+                                android:nextFocusUp="@id/btnManageResetHealth"
+                                android:text="导入源 / 链接"
+                                android:textAllCaps="false"
                                 android:textColor="@color/white"
-                                android:textSize="11sp"
+                                android:textSize="12sp"
                                 android:textStyle="bold" />
 
-                            <TextView
-                                android:id="@+id/tvManageHint"
+                            <Button
+                                android:id="@+id/btnResetDefaults"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="4dp"
-                                android:ellipsize="end"
+                                android:background="@drawable/bg_liquid_glass_danger"
+                                android:focusable="true"
+                                android:focusableInTouchMode="true"
                                 android:fontFamily="@font/inter"
-                                android:gravity="center"
-                                android:maxLines="2"
-                                android:text="同 Wi-Fi 扫码或轻点链接复制"
-                                android:textColor="@color/tivi_text_secondary"
-                                android:textSize="10.5sp" />
+                                android:maxLines="1"
+                                android:minHeight="48dp"
+                                android:nextFocusDown="@id/btnCloseManage"
+                                android:nextFocusLeft="@id/btnSleep60"
+                                android:nextFocusUp="@id/btnOpenNativeImport"
+                                android:text="重置全部默认"
+                                android:textAllCaps="false"
+                                android:textColor="@color/selector_apple_danger_text"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
                         </LinearLayout>
-
-                        <Button
-                            android:id="@+id/btnToggleRawMode"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:background="@drawable/bg_focus_button"
-                            android:focusable="true"
-                            android:focusableInTouchMode="true"
-                            android:fontFamily="@font/inter"
-                            android:minHeight="48dp"
-                            android:nextFocusDown="@id/btnSyncNow"
-                            android:nextFocusLeft="@id/btnManageDecoder"
-                            android:nextFocusUp="@id/btnCloseManage"
-                            android:text="原始网页模式：关"
-                            android:textAllCaps="false"
-                            android:textColor="@color/selector_apple_button_text"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/btnSyncNow"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:background="@drawable/bg_focus_button"
-                            android:focusable="true"
-                            android:focusableInTouchMode="true"
-                            android:fontFamily="@font/inter"
-                            android:minHeight="48dp"
-                            android:nextFocusDown="@id/btnManageResetHealth"
-                            android:nextFocusLeft="@id/btnManageWebSniff"
-                            android:nextFocusUp="@id/btnToggleRawMode"
-                            android:text="同步订阅源"
-                            android:textAllCaps="false"
-                            android:textColor="@color/selector_apple_button_text"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/btnManageResetHealth"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:background="@drawable/bg_focus_button"
-                            android:focusable="true"
-                            android:fontFamily="@font/inter"
-                            android:minHeight="48dp"
-                            android:nextFocusDown="@id/btnOpenNativeImport"
-                            android:nextFocusLeft="@id/btnManagePip"
-                            android:nextFocusUp="@id/btnSyncNow"
-                            android:text="重置线路测速"
-                            android:textAllCaps="false"
-                            android:textColor="@color/selector_apple_button_text"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/btnOpenNativeImport"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:background="@drawable/bg_focus_button_primary"
-                            android:focusable="true"
-                            android:focusableInTouchMode="true"
-                            android:fontFamily="@font/inter"
-                            android:minHeight="48dp"
-                            android:nextFocusDown="@id/btnRestoreBuiltinSources"
-                            android:nextFocusLeft="@id/btnSleep60"
-                            android:nextFocusUp="@id/btnManageResetHealth"
-                            android:text="导入源 / 链接"
-                            android:textAllCaps="false"
-                            android:textColor="@color/white"
-                            android:textSize="12.5sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/btnRestoreBuiltinSources"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:background="@drawable/bg_focus_button"
-                            android:focusable="true"
-                            android:focusableInTouchMode="true"
-                            android:fontFamily="@font/inter"
-                            android:minHeight="48dp"
-                            android:nextFocusDown="@id/btnResetDefaults"
-                            android:nextFocusLeft="@id/btnSleep60"
-                            android:nextFocusUp="@id/btnOpenNativeImport"
-                            android:text="恢复同步内置源"
-                            android:textAllCaps="false"
-                            android:textColor="@color/selector_apple_button_text"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/btnResetDefaults"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:background="@drawable/bg_focus_button_danger"
-                            android:focusable="true"
-                            android:focusableInTouchMode="true"
-                            android:fontFamily="@font/inter"
-                            android:minHeight="48dp"
-                            android:nextFocusDown="@id/btnCloseManage"
-                            android:nextFocusLeft="@id/btnSleep60"
-                            android:nextFocusUp="@id/btnRestoreBuiltinSources"
-                            android:text="重置全部默认"
-                            android:textAllCaps="false"
-                            android:textColor="@color/selector_apple_danger_text"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
                     </LinearLayout>
                 </LinearLayout>
             </LinearLayout>

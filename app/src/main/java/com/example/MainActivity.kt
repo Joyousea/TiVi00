@@ -169,6 +169,7 @@ class MainActivity : AppCompatActivity() {
     private var drawerTouchDownY = 0f
     private var longPressTriggered = false
     private var currentSearchQuery = ""
+    private var lastSelectedGroupName: String? = null
     private var isDrawerClosing = false
     private var isManageClosing = false
     private var isImportClosing = false
@@ -1153,13 +1154,16 @@ class MainActivity : AppCompatActivity() {
             MotionEvent.ACTION_MOVE -> {
                 val dx = ev.rawX - touchDownX
                 val dy = ev.rawY - touchDownY
-                if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                val tapSlop = maxOf(touchSlop * 1.6f, dpToPx(16f))
+                if (abs(dx) > tapSlop || abs(dy) > tapSlop) {
                     touchMoved = true
                     mainHandler.removeCallbacks(longPressRunnable)
                 }
                 if (!isTvDevice() && !verticalDragLocked && abs(dy) > touchSlop * 1.4f && abs(dy) > abs(dx) * 1.15f) {
+                    val rootLoc = IntArray(2)
+                    binding.root.getLocationOnScreen(rootLoc)
                     val zone = MobileGestureMath.classifyVerticalZone(
-                        touchDownX,
+                        touchDownX - rootLoc[0],
                         windowWidthPx(),
                         isTablet = isTabletDevice()
                     )
@@ -1226,7 +1230,7 @@ class MainActivity : AppCompatActivity() {
                 if (dx >= th && abs(dx) > abs(dy) * 1.2f) {
                     mainHandler.removeCallbacks(pendingSingleTapRunnable)
                     performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
-                    openDrawerAtCurrentChannel(preferAllGroup = true)
+                    openDrawerAtCurrentChannel()
                     return true
                 }
                 if (dx <= -th && abs(dx) > abs(dy) * 1.2f) {
@@ -1243,7 +1247,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (!touchMoved) {
                     val width = windowWidthPx()
-                    val tapZone = MobileGestureMath.classifyTapZone(touchDownX, width, isTablet = isTabletDevice())
+                    val rootLoc = IntArray(2)
+                    binding.root.getLocationOnScreen(rootLoc)
+                    val localDownX = touchDownX - rootLoc[0]
+                    val tapZone = MobileGestureMath.classifyTapZone(localDownX, width, isTablet = isTabletDevice())
                     if (!isTvDevice() && tapZone == MobileGestureMath.TapZone.LEFT_DRAWER) {
                         lastFullscreenTapMs = 0L
                         mainHandler.removeCallbacks(pendingSingleTapRunnable)
@@ -1304,6 +1311,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupDrawerRecyclerViews() {
         groupAdapter = GroupAdapter { _, group ->
+            lastSelectedGroupName = group.name
             if (currentSearchQuery.isNotEmpty()) {
                 currentSearchQuery = ""
                 binding.etChannelSearch.text?.clear()
@@ -1313,6 +1321,8 @@ class MainActivity : AppCompatActivity() {
         channelAdapter = ChannelAdapter(
             onChannelClicked = { item ->
                 performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+                val browsingGroup = groupEntries.getOrNull(groupAdapter.selectedPosition)?.name
+                lastSelectedGroupName = browsingGroup?.takeIf { it.isNotBlank() } ?: item.channel.group
                 closeDrawer()
                 val idx = item.globalNumber - 1
                 if (idx in allChannels.indices) playChannelAtIndex(idx)
@@ -1634,12 +1644,14 @@ class MainActivity : AppCompatActivity() {
                         dualEngine.webController.setMuted(false)
                         updateMuteIconUi()
                         binding.btnManageMute.text = "声音：开"
+                        binding.btnManageMute.setBackgroundResource(R.drawable.bg_liquid_glass_tile)
                     } else if (targetVol == 0 && !isMuted) {
                         isMuted = true
                         dualEngine.exoController.setMuted(true)
                         dualEngine.webController.setMuted(true)
                         updateMuteIconUi()
-                        binding.btnManageMute.text = "声音：静音"
+                        binding.btnManageMute.text = "已静音"
+                        binding.btnManageMute.setBackgroundResource(R.drawable.bg_liquid_glass_primary)
                     }
                 }
                 binding.tvManageVolValue.text = "${progress}%"
@@ -2751,7 +2763,7 @@ class MainActivity : AppCompatActivity() {
         binding.numericJumpCard.scaleY = 1f
     }
 
-    private fun openDrawerAtCurrentChannel(preferAllGroup: Boolean = isCompactDrawerMode()) {
+    private fun openDrawerAtCurrentChannel(preferAllGroup: Boolean = false) {
         if (isCurrentlyInPip()) return
         if (allChannels.isEmpty()) return showToast("频道列表为空")
         hideOsdImmediate()
@@ -2759,11 +2771,16 @@ class MainActivity : AppCompatActivity() {
         val cur = allChannels.getOrNull(currentChannelIndex) ?: allChannels.first()
         val favIds = repository.getFavoriteChannelIdsSnapshot()
         groupEntries = buildGroupEntries(allChannels, favIds)
-        val gIdx = if (preferAllGroup) {
-            groupEntries.indexOfFirst { it.name == GROUP_ALL }.coerceAtLeast(0)
-        } else {
-            groupEntries.indexOfFirst { it.name == cur.group }.coerceAtLeast(0)
-        }
+        val resolvedGroupName = resolveDrawerReturnGroupName(
+            channel = cur,
+            lastSelectedGroup = lastSelectedGroupName,
+            availableGroupNames = groupEntries.map { it.name },
+            favoriteIds = favIds,
+            recentIds = recentChannelIds,
+            preferAllGroup = preferAllGroup
+        )
+        val gIdx = groupEntries.indexOfFirst { it.name == resolvedGroupName }.coerceAtLeast(0)
+        lastSelectedGroupName = groupEntries.getOrNull(gIdx)?.name
         if (currentSearchQuery.isNotEmpty()) {
             currentSearchQuery = ""
             binding.etChannelSearch.text?.clear()
@@ -2996,7 +3013,7 @@ class MainActivity : AppCompatActivity() {
 
         val manageW = MobileGestureMath.computeDialogCardWidthPx(
             windowWidthPx = w,
-            maxDp = if (tablet) 760f else 680f,
+            maxDp = if (tablet) 690f else 620f,
             ratio = 0.94f,
             density = density
         )
@@ -3345,18 +3362,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateManagePlaybackUi() {
         binding.btnManageRatio.text = currentRatioLabel
-        binding.btnManageDecoder.text = "解码：${dualEngine.getShortDecoderLabel()}"
+        binding.btnManageDecoder.text = dualEngine.getShortDecoderLabel()
         binding.btnQuickDecoder.text = dualEngine.getShortDecoderLabel()
         binding.btnManageWebRender.text = currentWebRenderLabel
         binding.btnManageWebSniff.text = dualEngine.getShortAutoNativeTakeoverLabel()
-        binding.btnManageMute.text = if (isMuted) "声音：静音" else "声音：开"
+        binding.btnManageWebSniff.setBackgroundResource(
+            if (dualEngine.isAutoNativeTakeoverEnabled()) R.drawable.bg_liquid_glass_primary else R.drawable.bg_liquid_glass_tile
+        )
+        binding.btnManageMute.text = if (isMuted) "已静音" else "声音：开"
+        binding.btnManageMute.setBackgroundResource(
+            if (isMuted) R.drawable.bg_liquid_glass_primary else R.drawable.bg_liquid_glass_tile
+        )
         val ytQShort = dualEngine.getShortYouTubeQualityLabel()
         binding.btnManageYtQuality.text = "YT 画质：$ytQShort"
         binding.btnQuickYtQuality.text = dualEngine.getEffectiveYouTubeQuality().shortLabel
         val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex)
         val hasPlaylist = resolvePlaylistUrlForChannel(ch) != null
         binding.btnManagePlaylist.isEnabled = hasPlaylist
-        binding.btnManagePlaylist.alpha = if (hasPlaylist) 1f else 0.5f
+        binding.btnManagePlaylist.alpha = if (hasPlaylist) 1f else 0.45f
         binding.btnManagePlaylist.text = if (hasPlaylist) "YT 选集" else "YT 选集（无）"
         updateQuickYouTubeButtons(ch)
         updateManageDvrUi()
@@ -3463,9 +3486,9 @@ class MainActivity : AppCompatActivity() {
             "${allChannels.size} 频道 · ${favCount} 收藏"
         }
         binding.btnRestoreBuiltinSources.text = if (dismissedTotal > 0) {
-            "恢复同步内置源 ($dismissedTotal)"
+            "恢复内置 ($dismissedTotal)"
         } else {
-            "恢复同步内置源"
+            "恢复内置"
         }
         val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex)
         if (ch == null) {
@@ -3550,7 +3573,7 @@ class MainActivity : AppCompatActivity() {
         ).forEach { (value, button) ->
             val selected = value == activeChoice
             button.setBackgroundResource(
-                if (selected) R.drawable.bg_focus_button_primary else R.drawable.bg_focus_button
+                if (selected) R.drawable.bg_liquid_glass_segment_active else R.drawable.bg_liquid_glass_segment
             )
         }
     }
@@ -3709,9 +3732,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateRawModeUi() {
-        val r = dualEngine.webController.isRawMode && !isCurrentlyInPip()
+        val rawActive = dualEngine.webController.isRawMode
+        val r = rawActive && !isCurrentlyInPip()
         binding.rawModeBadge.visibility = if (r) View.VISIBLE else View.GONE
-        binding.btnToggleRawMode.text = if (dualEngine.webController.isRawMode) "原始网页模式：开" else "原始网页模式：关"
+        binding.btnToggleRawMode.text = if (rawActive) "原网页：开" else "原网页：关"
+        binding.btnToggleRawMode.setBackgroundResource(
+            if (rawActive) R.drawable.bg_liquid_glass_primary else R.drawable.bg_liquid_glass_tile
+        )
     }
 
     private fun showLoadingCurtain(channel: Channel, sourceIndex: Int, engineType: EngineType) {
@@ -4660,11 +4687,11 @@ class MainActivity : AppCompatActivity() {
         if (active != null) {
             val dur = StreamRecorderMath.formatDuration(active.durationSec)
             binding.btnManageRecord.text = "■ 停录 $dur"
-            binding.btnManageRecord.setBackgroundResource(R.drawable.bg_focus_button_primary)
+            binding.btnManageRecord.setBackgroundResource(R.drawable.bg_liquid_glass_danger)
         } else {
             val fmt = if (::dvrStorageManager.isInitialized) dvrStorageManager.getSettings().format.shortBadge else "TS"
             binding.btnManageRecord.text = "● 录制 ($fmt)"
-            binding.btnManageRecord.setBackgroundResource(R.drawable.bg_focus_button)
+            binding.btnManageRecord.setBackgroundResource(R.drawable.bg_liquid_glass_tile)
         }
     }
 
@@ -4848,17 +4875,45 @@ class MainActivity : AppCompatActivity() {
     private fun showToast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
     companion object {
-        private const val GROUP_ALL = "全部频道"
-        private const val GROUP_FAVORITES = "⭐ 我的收藏"
-        private const val GROUP_RECENTS = "🕒 最近观看"
+        internal const val GROUP_ALL = "全部频道"
+        internal const val GROUP_FAVORITES = "⭐ 我的收藏"
+        internal const val GROUP_RECENTS = "🕒 最近观看"
         private const val UI_PREFS_NAME = "tiviauto_ui_prefs"
         private const val KEY_RECENT_CHANNEL_IDS = "recent_channel_ids"
         private const val KEY_DRAWER_CARD_MODE = "drawer_card_mode"
         private const val MAX_RECENT_CHANNELS = 15
-        private const val LEFT_TAP_ZONE_RATIO = 0.34f
+        private const val LEFT_TAP_ZONE_RATIO = 0.42f
         private const val AUTO_SYNC_CHECK_INTERVAL_MS = 30 * 60_000L
         private const val ENTRY_SYNC_DEBOUNCE_MS = 30_000L
         private const val MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024
         private const val MAX_PREVIEW_CHARS = 50_000
+
+        /**
+         * Resolves which group should be selected when re-opening the channel drawer.
+         * Keeps the user's last browsed group if the playing channel belongs to it
+         * (including Favorites / Recents / All / matching category); otherwise returns
+         * to the playing channel's own category instead of resetting to All Channels.
+         */
+        internal fun resolveDrawerReturnGroupName(
+            channel: Channel,
+            lastSelectedGroup: String?,
+            availableGroupNames: List<String>,
+            favoriteIds: Set<String>,
+            recentIds: List<String>,
+            preferAllGroup: Boolean = false
+        ): String {
+            if (preferAllGroup && GROUP_ALL in availableGroupNames) return GROUP_ALL
+            val last = lastSelectedGroup?.takeIf { it.isNotBlank() && it in availableGroupNames }
+            if (last != null && last != GROUP_ALL) {
+                val belongsToLast = when (last) {
+                    GROUP_FAVORITES -> channel.id in favoriteIds
+                    GROUP_RECENTS -> channel.id in recentIds
+                    else -> channel.group == last
+                }
+                if (belongsToLast) return last
+            }
+            if (channel.group in availableGroupNames) return channel.group
+            return availableGroupNames.firstOrNull { it == GROUP_ALL } ?: availableGroupNames.firstOrNull().orEmpty()
+        }
     }
 }

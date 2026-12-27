@@ -20,6 +20,7 @@
     <color name="tivi_divider">#1AFFFFFF</color>
     <color name="tivi_border_subtle">#24FFFFFF</color>
     <color name="apple_scrim">#9E000000</color>
+    <color name="apple_liquid_scrim">#7A070A10</color>
     <color name="apple_glass_fill">#E6121215</color>
     <color name="apple_control_fill">#1FFFFFFF</color>
     <color name="black">#FF000000</color>
