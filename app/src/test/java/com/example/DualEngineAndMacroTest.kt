@@ -1095,4 +1095,52 @@ class DualEngineAndMacroTest {
         }
         assertEquals(3, overlayChecked)
     }
+
+    @Test
+    fun `YouTube lockupViewModel parser extracts playlists and picks main 24H news live over monitor cams`() {
+        val yt = com.example.player.YouTubeStreamResolver
+        val ctsStreamsHtml = """
+            <html><head><title>華視新聞 CH52 - YouTube</title></head><body><script>var ytInitialData = {"contents":{"items":[
+              {"lockupViewModel":{"contentId":"KMMHw8rllic","contentImage":{"thumbnailViewModel":{"overlays":[{"thumbnailBottomOverlayViewModel":{"badges":[{"thumbnailBadgeViewModel":{"icon":{"sources":[{"clientResource":{"imageName":"LIVE"}}]},"text":"直播","badgeStyle":"THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE"}}]}}]}},"metadata":{"lockupMetadataViewModel":{"title":{"content":"地震即時警報與監測直播｜降雨即時資訊｜華視公眾安全資訊觀測站"},"metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{"text":{"content":"3 人正在觀看"}}]}]}}}}}},
+              {"lockupViewModel":{"contentId":"wM0g8EoUZ_E","contentImage":{"thumbnailViewModel":{"overlays":[{"thumbnailBottomOverlayViewModel":{"badges":[{"thumbnailBadgeViewModel":{"icon":{"sources":[{"clientResource":{"imageName":"LIVE"}}]},"text":"直播","badgeStyle":"THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE"}}]}}]}},"metadata":{"lockupMetadataViewModel":{"title":{"content":"#LIVE: 華視新聞直播 CH52 | Taiwan CTS News | 24小時 線上看 LIVE新聞【On Air】"},"metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{"text":{"content":"541 人正在觀看"}}]}]}}}}}},
+              {"lockupViewModel":{"contentId":"UPCOM123456","contentImage":{"thumbnailViewModel":{"overlays":[{"thumbnailBottomOverlayViewModel":{"badges":[{"thumbnailBadgeViewModel":{"text":"即將開始","badgeStyle":"THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT"}}]}}]}},"metadata":{"lockupMetadataViewModel":{"title":{"content":"即將開始直播"}}}}},
+              {"lockupViewModel":{"contentId":"4blYl9eVNEY","contentImage":{"thumbnailViewModel":{"overlays":[{"thumbnailBottomOverlayViewModel":{"badges":[{"thumbnailBadgeViewModel":{"text":"4:10","badgeStyle":"THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT"}}]}}]}},"metadata":{"lockupMetadataViewModel":{"title":{"content":"BBC News Report"},"metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{"text":{"content":"26萬"}}]}]}}}}}}
+            ]}};</script></body></html>
+        """.trimIndent()
+
+        val picked = yt.extractVideoIdFromHtml(ctsStreamsHtml, preferLiveOnly = true)
+        assertEquals("wM0g8EoUZ_E", picked?.videoId)
+        assertEquals(true, picked?.isLive)
+
+        val playlist = yt.extractPlaylistFromHtml(ctsStreamsHtml, "https://www.youtube.com/@CtsTw/streams")
+        org.junit.Assert.assertNotNull(playlist)
+        assertEquals(3, playlist?.videos?.size)
+        assertEquals("KMMHw8rllic", playlist?.videos?.get(0)?.videoId)
+        assertEquals(true, playlist?.videos?.get(0)?.isLive)
+        assertEquals("4blYl9eVNEY", playlist?.videos?.get(2)?.videoId)
+        assertEquals("4:10", playlist?.videos?.get(2)?.durationText)
+        assertEquals(false, playlist?.videos?.get(2)?.isLive)
+
+        assertEquals(541L, yt.parseViewerCount("541 人正在觀看"))
+        assertEquals(2006L, yt.parseViewerCount("2,006 人正在觀看"))
+        assertEquals(12000L, yt.parseViewerCount("1.2萬 人正在觀看"))
+        assertEquals(3400L, yt.parseViewerCount("3.4K watching"))
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val raw = context.assets.open("default_scripts.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val arr = org.json.JSONArray(raw)
+        var checked = 0
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val id = obj.optString("id")
+            if (id in setOf("builtin_youtube_live_embed", "builtin_youtube_nocookie_live_embed", "builtin_youtu_be_live_embed")) {
+                checked++
+                val js = obj.getString("jsCode")
+                assertTrue(id, js.contains("yt-lockup-view-model"))
+                assertTrue(id, js.contains("getAvailableQualityLevels"))
+                assertTrue(id, js.contains("v.seekable.length > 0"))
+            }
+        }
+        assertEquals(3, checked)
+    }
 }

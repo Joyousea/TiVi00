@@ -586,7 +586,11 @@ class YouTubeStreamResolver(
         // First pass: for /live or /streams URLs, strictly pick ONLY genuinely live broadcasts
         // so news channels like CTS/TVB never accidentally fall onto a random clip or promo.
         if (wantsLive) {
-            val liveCandidates = candidates.filterNot { VIDEOS_TAIL_REGEX.containsMatchIn(it.substringBefore('?').trimEnd('/')) }
+            // Check /streams FIRST because it contains ONLY this channel's own streams (no sidebar pollution
+            // from other channels, and lets us score all active lives so 24H main news beats secondary cams!).
+            val liveCandidates = candidates
+                .filterNot { VIDEOS_TAIL_REGEX.containsMatchIn(it.substringBefore('?').trimEnd('/')) }
+                .sortedBy { if (STREAMS_TAIL_REGEX.containsMatchIn(it.substringBefore('?').trimEnd('/'))) 0 else 1 }
             for (candidate in liveCandidates) {
                 val html = fetchHtmlBounded(encodeYouTubeUrl(candidate), useDesktopUa = true)
                 if (!html.isNullOrBlank()) {
@@ -1186,6 +1190,18 @@ class YouTubeStreamResolver(
         private val RSS_PUBLISHED_REGEX = Regex("""<published>\s*(\d{4}-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
         private val LIVE_TITLE_BONUS_REGEX = Regex(
             """(?:24\s*小時|24\s*小时|24\s*h|live|直播|新聞台|新闻台|news\s*live|on\s*air|即時新聞|即时新闻)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val LIVE_24H_REGEX = Regex(
+            """(?:24\s*小時|24\s*小时|24\s*h(?:r|ours?)?|24\s*時間|24\s*시간)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val LIVE_MONITOR_PENALTY_REGEX = Regex(
+            """(?:地震|警報|警报|監測|监测|觀測|观测|降雨|氣象|气象|天氣|天气|earthquake|weather\s*cam|radar|慢直播|slow\s*tv|live\s*cam|路況|路况)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val VIEWER_COUNT_REGEX = Regex(
+            """([\d.,]+)\s*(億|亿|萬|万|[KMBkmb])?\s*(?:人正在觀看|人正在观看|watching|viewers?)""",
             RegexOption.IGNORE_CASE
         )
         private val VISITOR_DATA_REGEX = Regex(
@@ -1886,8 +1902,161 @@ class YouTubeStreamResolver(
             }
         }
 
+        private data class ParsedLockup(
+            val videoId: String,
+            val title: String,
+            val durationText: String,
+            val metaText: String,
+            val isLive: Boolean,
+            val isUpcoming: Boolean
+        )
+
+        private fun collectLockupViewModels(node: Any?, out: MutableList<JSONObject>, maxDepth: Int = 32) {
+            if (node == null || maxDepth <= 0) return
+            when (node) {
+                is JSONObject -> {
+                    val lockup = node.optJSONObject("lockupViewModel")
+                    if (lockup != null) {
+                        val cid = lockup.optString("contentId").trim()
+                        if (VIDEO_ID_REGEX.matches(cid)) {
+                            out.add(lockup)
+                            return
+                        }
+                    }
+                    val it = node.keys()
+                    while (it.hasNext()) {
+                        val key = it.next()
+                        val child = node.opt(key)
+                        if (child is JSONObject || child is JSONArray) {
+                            collectLockupViewModels(child, out, maxDepth - 1)
+                        }
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) {
+                        val child = node.opt(i)
+                        if (child is JSONObject || child is JSONArray) {
+                            collectLockupViewModels(child, out, maxDepth - 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun parseLockupViewModel(lockup: JSONObject): ParsedLockup? {
+            val vid = lockup.optString("contentId").trim()
+            if (!VIDEO_ID_REGEX.matches(vid)) return null
+            val metaVm = lockup.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
+            val title = metaVm?.optJSONObject("title")?.optString("content").orEmpty().trim()
+            val rows = metaVm?.optJSONObject("metadata")
+                ?.optJSONObject("contentMetadataViewModel")
+                ?.optJSONArray("metadataRows")
+            val metaParts = mutableListOf<String>()
+            if (rows != null) {
+                for (r in 0 until rows.length()) {
+                    val parts = rows.optJSONObject(r)?.optJSONArray("metadataParts") ?: continue
+                    val rowText = buildString {
+                        for (p in 0 until parts.length()) {
+                            val txt = parts.optJSONObject(p)?.optJSONObject("text")?.optString("content")?.trim().orEmpty()
+                            if (txt.isNotBlank()) {
+                                if (isNotEmpty()) append(" ")
+                                append(txt)
+                            }
+                        }
+                    }
+                    if (rowText.isNotBlank()) metaParts.add(rowText)
+                }
+            }
+            val metaText = metaParts.joinToString(" · ")
+
+            var isLive = false
+            var isUpcoming = metaText.contains("預定直播") || metaText.contains("预定直播") ||
+                metaText.contains("Premieres", ignoreCase = true) || metaText.contains("Scheduled", ignoreCase = true)
+            var durationText = ""
+            val overlays = lockup.optJSONObject("contentImage")
+                ?.optJSONObject("thumbnailViewModel")
+                ?.optJSONArray("overlays")
+            if (overlays != null) {
+                for (i in 0 until overlays.length()) {
+                    val badges = overlays.optJSONObject(i)
+                        ?.optJSONObject("thumbnailBottomOverlayViewModel")
+                        ?.optJSONArray("badges") ?: continue
+                    for (j in 0 until badges.length()) {
+                        val b = badges.optJSONObject(j)?.optJSONObject("thumbnailBadgeViewModel") ?: continue
+                        val style = b.optString("badgeStyle").uppercase(Locale.ROOT)
+                        val text = b.optString("text").trim()
+                        val upperText = text.uppercase(Locale.ROOT)
+                        val iconName = b.optJSONObject("icon")
+                            ?.optJSONArray("sources")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("clientResource")
+                            ?.optString("imageName")
+                            .orEmpty()
+                            .uppercase(Locale.ROOT)
+                        when {
+                            style.contains("UPCOMING") || upperText == "UPCOMING" || text == "即將開始" || text == "即将开始" || text == "首播" -> {
+                                isUpcoming = true
+                            }
+                            style.contains("LIVE") || iconName == "LIVE" || upperText == "LIVE" || text == "直播" || text == "直播中" -> {
+                                isLive = true
+                            }
+                            durationText.isBlank() && text.isNotBlank() && text.contains(':') -> {
+                                durationText = text
+                            }
+                        }
+                    }
+                }
+            }
+            if (isUpcoming) isLive = false
+            return ParsedLockup(
+                videoId = vid,
+                title = title,
+                durationText = if (isLive) "直播中" else durationText,
+                metaText = metaText,
+                isLive = isLive,
+                isUpcoming = isUpcoming
+            )
+        }
+
+        internal fun parseViewerCount(metaText: String): Long {
+            val match = VIEWER_COUNT_REGEX.find(metaText) ?: return 0L
+            val numStr = match.groupValues[1].replace(",", "")
+            val value = numStr.toDoubleOrNull() ?: return 0L
+            val unit = match.groupValues[2].uppercase(Locale.ROOT)
+            val mult = when (unit) {
+                "K" -> 1_000.0
+                "M" -> 1_000_000.0
+                "B" -> 1_000_000_000.0
+                "萬", "万" -> 10_000.0
+                "億", "亿" -> 100_000_000.0
+                else -> 1.0
+            }
+            return (value * mult).toLong().coerceAtLeast(0L)
+        }
+
+        internal fun scoreLiveCandidate(title: String, metaText: String = ""): Int {
+            var score = 0
+            if (LIVE_24H_REGEX.containsMatchIn(title)) score += 16
+            if (LIVE_TITLE_BONUS_REGEX.containsMatchIn(title)) score += 10
+            if (Regex("""(?:CH\s*\d+|新聞台|新闻台|新聞直播|新闻直播|LIVE\s*直播|HD\s*直播|On\s*Air)""", RegexOption.IGNORE_CASE).containsMatchIn(title)) {
+                score += 8
+            }
+            if (title.contains("新聞") || title.contains("新闻") || title.contains("News", ignoreCase = true)) {
+                score += 5
+            }
+            if (LIVE_MONITOR_PENALTY_REGEX.containsMatchIn(title)) {
+                score -= 40
+            }
+            val viewers = parseViewerCount(metaText)
+            if (viewers > 0L) {
+                score += (kotlin.math.ln(viewers.toDouble() + 1.0) * 3.0).toInt().coerceIn(0, 20)
+            }
+            return score
+        }
+
         /**
          * Parses a YouTube playlist or channel videos/streams HTML page into selectable video items.
+         * Supports both legacy videoRenderer/gridVideoRenderer and YouTube's newer lockupViewModel format.
          */
         fun extractPlaylistFromHtml(
             html: String,
@@ -1932,6 +2101,24 @@ class YouTubeStreamResolver(
                                 isLive = isLive
                             )
                         )
+                    }
+                    if (videos.size < limit) {
+                        val lockups = mutableListOf<JSONObject>()
+                        collectLockupViewModels(root, lockups)
+                        for (rawLockup in lockups) {
+                            if (videos.size >= limit) break
+                            val parsed = parseLockupViewModel(rawLockup) ?: continue
+                            if (parsed.isUpcoming || !seenIds.add(parsed.videoId)) continue
+                            videos.add(
+                                YouTubeVideoItem(
+                                    videoId = parsed.videoId,
+                                    title = cleanTitle(parsed.title).ifBlank { "YouTube 视频 (${parsed.videoId})" },
+                                    durationText = cleanTitle(parsed.durationText),
+                                    metaText = cleanTitle(parsed.metaText),
+                                    isLive = parsed.isLive
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -1988,21 +2175,31 @@ class YouTubeStreamResolver(
                     }
                     val renderers = mutableListOf<JSONObject>()
                     collectVideoRenderers(root, renderers)
-                    val liveCandidates = renderers.filter { isRendererLive(it) }
-                    if (liveCandidates.isNotEmpty()) {
-                        // Prefer 24H/main live news broadcasts over secondary special-event streams
-                        val best = liveCandidates.maxByOrNull { r ->
-                            val t = readYtText(r, "title").ifBlank { readYtText(r, "headline") }
-                            var score = 0
-                            if (LIVE_TITLE_BONUS_REGEX.containsMatchIn(t)) score += 10
-                            if (t.contains("24")) score += 8
-                            if (t.contains("直播") || t.contains("LIVE", true)) score += 5
-                            if (t.contains("新聞") || t.contains("新闻") || t.contains("News", true)) score += 4
-                            score
-                        }
-                        val bestId = best?.optString("videoId")?.trim().orEmpty()
-                        if (VIDEO_ID_REGEX.matches(bestId)) {
-                            return ParsedVideo(bestId, isLive = true, source = "ytInitialDataLive")
+                    val lockups = mutableListOf<ParsedLockup>()
+                    val rawLockups = mutableListOf<JSONObject>()
+                    collectLockupViewModels(root, rawLockups)
+                    for (rl in rawLockups) {
+                        parseLockupViewModel(rl)?.let { lockups.add(it) }
+                    }
+
+                    val liveScored = mutableListOf<Pair<String, Int>>()
+                    for (r in renderers) {
+                        if (!isRendererLive(r)) continue
+                        val vid = r.optString("videoId").trim()
+                        if (!VIDEO_ID_REGEX.matches(vid)) continue
+                        val t = readYtText(r, "title").ifBlank { readYtText(r, "headline") }
+                        val m = readYtText(r, "viewCountText").ifBlank { readYtText(r, "shortViewCountText") }
+                        liveScored.add(vid to scoreLiveCandidate(t, m))
+                    }
+                    for (l in lockups) {
+                        if (!l.isLive) continue
+                        liveScored.add(l.videoId to scoreLiveCandidate(l.title, l.metaText))
+                    }
+                    if (liveScored.isNotEmpty()) {
+                        // Prefer 24H/main live news broadcasts over secondary earthquake/monitor cams
+                        val best = liveScored.maxByOrNull { it.second }
+                        if (best != null) {
+                            return ParsedVideo(best.first, isLive = true, source = "ytInitialDataLive")
                         }
                     }
                     if (!preferLiveOnly) {
@@ -2010,6 +2207,10 @@ class YouTubeStreamResolver(
                         val vid = firstVod?.optString("videoId")?.trim().orEmpty()
                         if (VIDEO_ID_REGEX.matches(vid)) {
                             return ParsedVideo(vid, isLive = false, source = "ytInitialDataVod")
+                        }
+                        val firstLockupVod = lockups.firstOrNull { !it.isUpcoming }
+                        if (firstLockupVod != null) {
+                            return ParsedVideo(firstLockupVod.videoId, isLive = firstLockupVod.isLive, source = "ytInitialDataLockupVod")
                         }
                     }
                 }

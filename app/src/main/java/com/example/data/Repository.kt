@@ -913,7 +913,7 @@ class Repository private constructor(private val appContext: Context) {
                     curFirst.contains("mnews.tw/live") ||
                     curFirst.equals("https://www.mnews.tw/", ignoreCase = true) ||
                     curFirst.equals("https://ctinews.com/live", ignoreCase = true) ||
-                    (preferredUrl.contains("youtube.com/@") && curFirst.contains("youtube.com/watch?v=")) ||
+                    (preferredUrl.contains("youtube.com/@") && curFirst.contains("youtube.com/watch?v=") && !curFirst.contains("wM0g8EoUZ_E")) ||
                     (preferredUrl.contains("rthk.hk/tv/dtt") && curFirst.equals("https://www.rthk.hk/tv", ignoreCase = true))
                 )
                 if (shouldPromote) {

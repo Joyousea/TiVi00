@@ -296,6 +296,7 @@ class DualEngineManager(
         val activeUrl = activeTakeoverWebUrl
             ?: currentChannel?.sources?.getOrNull(currentSourceIndex)?.url.orEmpty()
         if (YouTubeStreamResolver.isYouTubeUrl(activeUrl) || activeUrl.contains("googlevideo.com", true)) {
+            youtubeResolver.invalidateCachesAndCooldown()
             exoController.setMaxVideoHeightOverride(eff.maxHeight)
         }
         return if (pref == YouTubeStreamResolver.YouTubeQualityPref.AUTO) {
@@ -625,7 +626,11 @@ class DualEngineManager(
                                         YouTubeFallbackStage.MobileWatch(mobileCandidate, source)
                                     )
                                 }
+                                val pathOnly = source.url.substringBefore('?').substringBefore('#').trimEnd('/')
+                                val wantsStrictLive = pathOnly.endsWith("/live", ignoreCase = true) ||
+                                    pathOnly.endsWith("/streams", ignoreCase = true)
                                 YouTubeStreamResolver.buildChannelFallbackUrls(source.url)
+                                    .filterNot { wantsStrictLive && it.substringBefore('?').trimEnd('/').endsWith("/videos", ignoreCase = true) }
                                     .distinct()
                                     .forEach { fallbackUrl ->
                                         val fbMobile = fallbackUrl.replace(
