@@ -1200,11 +1200,11 @@ class YouTubeStreamResolver(
         private val RSS_AUTHOR_NAME_REGEX = Regex("""<author[^>]*>[\s\S]*?<name[^>]*>([\s\S]*?)</name>[\s\S]*?</author>""", RegexOption.IGNORE_CASE)
         private val RSS_PUBLISHED_REGEX = Regex("""<published>\s*(\d{4}-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
         private val LIVE_TITLE_BONUS_REGEX = Regex(
-            """(?:24\s*小時|24\s*小时|24\s*h|live|直播|新聞台|新闻台|news\s*live|on\s*air|即時新聞|即时新闻)""",
+            """(?:24\s*小時|24\s*小时|24\s*/\s*7|24\s*h|live|直播|新聞台|新闻台|news\s*live|on\s*air|即時新聞|即时新闻)""",
             RegexOption.IGNORE_CASE
         )
         private val LIVE_24H_REGEX = Regex(
-            """(?:24\s*小時|24\s*小时|24\s*h(?:r|ours?)?|24\s*時間|24\s*시간)""",
+            """(?:24\s*小時|24\s*小时|24\s*/\s*7|24\s*h(?:r|ours?)?|24\s*時間|24\s*시간)""",
             RegexOption.IGNORE_CASE
         )
         private val LIVE_MONITOR_PENALTY_REGEX = Regex(

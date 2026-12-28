@@ -1189,8 +1189,33 @@ class DualEngineAndMacroTest {
                 assertTrue(id, js.contains("ytm-cinematics-container"))
                 assertTrue(id, js.contains("ytm-playlist-panel-video-renderer"))
                 assertFalse(id, js.contains("if (solidBg) v.style.setProperty(\"background\", \"#000\""))
+                assertFalse(id, js.contains("v.style.setProperty(\"background\", \"#000\""))
+                assertTrue(id, js.contains("transform:translateZ(0)!important;"))
+                assertTrue(id, js.contains("v.style.setProperty(\"transform\", \"translateZ(0)\", \"important\")"))
             }
         }
         assertEquals(3, checked)
     }
+
+    @Test
+    fun verifiedLiveHandlesPromotedAndDeadUrlsRemovedFromAssets() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tvauto = context.assets.open("tvauto_default.txt").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        assertFalse(tvauto.contains("https://news.ebc.net.tw/live"))
+        assertFalse(tvauto.contains("C6gYqSHLRw4"))
+        assertFalse(tvauto.contains("@ptslivestream/live"))
+        assertFalse(tvauto.contains("@mlive-tw/live"))
+        assertTrue(tvauto.indexOf("https://www.youtube.com/@TVBSNEWS01/live") < tvauto.indexOf("https://news.tvbs.com.tw/live/news4k"))
+        assertTrue(tvauto.indexOf("https://www.youtube.com/@FTV_News/live") < tvauto.indexOf("https://www.ftvnews.com.tw/live/live-video/1/live.html"))
+        assertTrue(tvauto.contains("https://www.youtube.com/@PNNPTS/live"))
+        assertTrue(tvauto.contains("https://www.youtube.com/watch?v=hg4nYb3jE9A"))
+
+        val extra = context.assets.open("extra_web_channels.txt").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        assertTrue(extra.contains("https://news.tvb.com/tc/live"))
+
+        val s247 = com.example.player.YouTubeStreamResolver.scoreLiveCandidate("ABC News Live - 24/7")
+        val sGeneric = com.example.player.YouTubeStreamResolver.scoreLiveCandidate("Breaking News Clip LIVE")
+        assertTrue("24/7 stream ($s247) should outrank generic live ($sGeneric)", s247 > sGeneric)
+    }
 }
+

@@ -608,7 +608,8 @@ class WebViewController(
                             "v.style.setProperty('min-height','100vh','important');" +
                             "v.style.setProperty('margin','0','important');" +
                             "v.style.setProperty('padding','0','important');" +
-                            "v.style.setProperty('transform','none','important');" +
+                            "v.style.setProperty('transform','translateZ(0)','important');" +
+                            "v.style.setProperty('background','transparent','important');" +
                             "v.style.setProperty('object-fit','$fit','important');" +
                             "}" +
                             "for(var el=v.parentElement;el&&el!==document.body&&el!==document.documentElement;el=el.parentElement){" +
@@ -1136,7 +1137,7 @@ class WebViewController(
                             f.setAttribute('data-tvauto-fs','1');
                         }
                         [d.documentElement,d.body].forEach(function(root){if(root&&root.style){root.style.setProperty('overflow','hidden','important');root.style.setProperty('background','#000','important');root.style.setProperty('margin','0','important');root.style.setProperty('padding','0','important');}});
-                        v.style.cssText='position:fixed!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100vw!important;height:100vh!important;object-fit:'+fit+'!important;z-index:2147483647!important;background:#000!important;';
+                        v.style.cssText='position:fixed!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100vw!important;height:100vh!important;object-fit:'+fit+'!important;transform:translateZ(0)!important;z-index:2147483647!important;background:transparent!important;';
                         clearOcclusion(v,d);
                         v.setAttribute('data-tvauto-fs','1');
                     }

@@ -1,5 +1,5 @@
 新闻频道,#genre#
-无綫新闻 TVB News,https://www.youtube.com/@tvbnewsofficial/live#https://www.youtube.com/@tvbnewsofficial/streams
+无綫新闻 TVB News,https://www.youtube.com/@tvbnewsofficial/live#https://www.youtube.com/@tvbnewsofficial/streams#https://news.tvb.com/tc/live
 有线新闻 HOY 76,https://www.youtube.com/@HOY76CableNews/live#https://www.youtube.com/@HOY76CableNews/videos
 ViuTV 香港直播,https://www.youtube.com/@ViuTV/live#https://www.youtube.com/@ViuTV/videos
 台视新闻 TTV News,https://www.youtube.com/@TTV_NEWS/live#https://www.youtube.com/@TTVLIVE/live

@@ -615,6 +615,11 @@ class DualEngineManager(
                             if (sessionId != currentSessionId) return@runOnMainImmediate
                             val activeCh = currentChannel ?: return@runOnMainImmediate
                             if (resolved == null) {
+                                // Channels whose YouTube /live is offline/empty (e.g. CBS News, Cartoon Network,
+                                // Nickelodeon, Moonbug Kids) immediately use their verified direct HLS fallback.
+                                if (tryStartDirectHlsFallback(activeCh, sourceIndex, source.url, sessionId)) {
+                                    return@runOnMainImmediate
+                                }
                                 pendingYoutubeSourceIndex = sourceIndex
                                 pendingYoutubeFallbackQueue.clear()
                                 val normalized = YouTubeStreamResolver.normalizeYouTubeUrl(source.url)
@@ -794,10 +799,8 @@ class DualEngineManager(
                 companionAudioUrl = resolved.adaptiveAudioUrl
             )
         } else {
-            // If InnerTube is blocked AND we have a verified official direct HLS fallback, use it immediately!
-            if (resolved.requiresLogin &&
-                tryStartDirectHlsFallback(activeCh, sourceIndex, source.url, sessionId)
-            ) {
+            // If InnerTube produced no playable stream AND we have a verified official direct HLS fallback, use it immediately!
+            if (tryStartDirectHlsFallback(activeCh, sourceIndex, source.url, sessionId)) {
                 return
             }
             // Do NOT flag lastYoutubeRestrictedReason from anonymous InnerTube alone; only set it if WebView hits a login/bot wall.
@@ -1141,7 +1144,9 @@ class DualEngineManager(
         silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true, preserveExoSurface = true)
         listener.onEngineChanged(channel, sourceIndex, EngineType.EXO)
         listener.onLoadingChanged(true)
-        listener.onOsdNotice("YouTube 受限，已自动切直连高清")
+        listener.onOsdNotice(
+            if (lastYoutubeRestrictedReason) "YouTube 受限，已自动切直连高清" else "已自动切换直连高清流"
+        )
         exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
         exoController.play(
             sessionId = targetSessionId,
