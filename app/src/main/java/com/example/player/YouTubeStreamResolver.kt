@@ -2,9 +2,11 @@ package com.example.player
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
@@ -93,6 +95,14 @@ class YouTubeStreamResolver(
         val source: String
     )
 
+    data class AdaptiveStreamPair(
+        val videoUrl: String,
+        val audioUrl: String,
+        val videoHeight: Int,
+        val videoMime: String = "",
+        val audioMime: String = ""
+    )
+
     data class ResolvedYouTube(
         val videoId: String,
         val hlsManifestUrl: String?,
@@ -103,8 +113,15 @@ class YouTubeStreamResolver(
         val mobileWatchUrl: String = buildMobileWatchUrl(videoId),
         val hlsExtraHeaders: Map<String, String> = emptyMap(),
         val requiresLogin: Boolean = false,
-        val resolvedClientName: String = ""
-    )
+        val resolvedClientName: String = "",
+        val adaptiveVideoUrl: String? = null,
+        val adaptiveAudioUrl: String? = null,
+        val adaptiveVideoHeight: Int = 0
+    ) {
+        fun hasNativePlayableStream(): Boolean =
+            !hlsManifestUrl.isNullOrBlank() ||
+                (!adaptiveVideoUrl.isNullOrBlank() && !adaptiveAudioUrl.isNullOrBlank())
+    }
 
     private data class CacheEntry(
         val resolved: ResolvedYouTube,
@@ -214,7 +231,8 @@ class YouTubeStreamResolver(
     suspend fun resolve(
         rawUrl: String,
         maxHeight: Int = 1080,
-        skipInnerTube: Boolean = false
+        skipInnerTube: Boolean = false,
+        knownIsLive: Boolean? = null
     ): ResolvedYouTube? = withContext(Dispatchers.IO) {
         val original = rawUrl.trim()
         val normalized = normalizeYouTubeUrl(original)
@@ -222,7 +240,7 @@ class YouTubeStreamResolver(
 
         val now = System.currentTimeMillis()
         (cache[normalized] ?: cache[original])?.let { entry ->
-            if (now <= entry.expiresAtMs && (!skipInnerTube || entry.resolved.hlsManifestUrl == null)) {
+            if (now <= entry.expiresAtMs && (!skipInnerTube || !entry.resolved.hasNativePlayableStream())) {
                 return@withContext entry.resolved
             }
             if (now > entry.expiresAtMs) {
@@ -232,9 +250,11 @@ class YouTubeStreamResolver(
         }
 
         val parsed: ParsedVideo = extractDirectVideoId(normalized)?.let { directId ->
-            val looksLive = normalized.contains("/live/", ignoreCase = true)
+            val looksLive = knownIsLive ?: normalized.contains("/live/", ignoreCase = true)
             ParsedVideo(directId, isLive = looksLive, source = "direct")
-        } ?: resolveChannelVideo(normalized) ?: return@withContext null
+        } ?: resolveChannelVideo(normalized)?.let { p ->
+            if (knownIsLive != null) p.copy(isLive = knownIsLive) else p
+        } ?: return@withContext null
 
         val inner = if (skipInnerTube) {
             InnerTubeAttemptResult()
@@ -251,10 +271,14 @@ class YouTubeStreamResolver(
             mobileWatchUrl = buildMobileWatchUrl(parsed.videoId),
             hlsExtraHeaders = inner.streamHeaders,
             requiresLogin = inner.requiresLogin,
-            resolvedClientName = inner.clientName
+            resolvedClientName = inner.clientName,
+            adaptiveVideoUrl = inner.adaptiveVideoUrl,
+            adaptiveAudioUrl = inner.adaptiveAudioUrl,
+            adaptiveVideoHeight = inner.adaptiveVideoHeight
         )
+        val hasNative = result.hasNativePlayableStream()
         val ttl = when {
-            inner.streamUrl != null -> CACHE_HLS_TTL_MS
+            hasNative -> CACHE_HLS_TTL_MS
             inner.requiresLogin -> CACHE_LOGIN_REQUIRED_TTL_MS
             else -> CACHE_EMBED_TTL_MS
         }
@@ -637,11 +661,15 @@ class YouTubeStreamResolver(
         val userAgent: String? = null,
         val streamHeaders: Map<String, String> = emptyMap(),
         val requiresLogin: Boolean = false,
-        val clientName: String = ""
+        val clientName: String = "",
+        val adaptiveVideoUrl: String? = null,
+        val adaptiveAudioUrl: String? = null,
+        val adaptiveVideoHeight: Int = 0
     )
 
     private data class SingleClientResponse(
         val streamUrl: String? = null,
+        val adaptivePair: AdaptiveStreamPair? = null,
         val blocked: Boolean = false,
         val loginRequired: Boolean = false
     )
@@ -669,16 +697,13 @@ class YouTubeStreamResolver(
             return InnerTubeAttemptResult(requiresLogin = false)
         }
 
-        var loginRequiredHits = 0
-        var triedCount = 0
-        val deadlineMs = now + INNERTUBE_TOTAL_BUDGET_MS
-
-        // Race clients in parallel pairs so fast native HLS/MP4 wins immediately and blocked IPs fall back to WebView in <=3.8s
-        for (batch in activeClients.chunked(2)) {
-            if (System.currentTimeMillis() >= deadlineMs) break
-            val results = coroutineScope {
-                batch.map { client ->
-                    async(Dispatchers.IO) {
+        // SmartTube-style hedged parallel race: launch all active clients simultaneously and
+        // immediately cancel siblings as soon as the first verified playable stream arrives.
+        return withTimeoutOrNull(INNERTUBE_TOTAL_BUDGET_MS) {
+            coroutineScope {
+                val resultsChannel = Channel<Pair<SingleClientResponse, InnerTubeAttemptResult?>>(Channel.UNLIMITED)
+                val jobs = activeClients.map { client ->
+                    launch(Dispatchers.IO) {
                         val allowCookies = shouldSendCookiesToClient(
                             sendCookies = client.sendCookies,
                             isWebOrEmbedded = client.isWebOrEmbedded,
@@ -694,17 +719,19 @@ class YouTubeStreamResolver(
                             sapisid = if (allowCookies) sapisid else null
                         )
                         var winner: InnerTubeAttemptResult? = null
-                        if (!resp.streamUrl.isNullOrBlank()) {
-                            val streamHeaders = buildMap {
-                                put("User-Agent", client.userAgent)
-                                if (client.isWebOrEmbedded) {
-                                    put("Referer", "https://www.youtube.com/")
-                                    put("Origin", "https://www.youtube.com")
-                                }
-                                if (allowCookies && cookie.isNotBlank()) {
-                                    put("Cookie", cookie)
-                                }
+                        val streamHeaders = buildMap {
+                            put("User-Agent", client.userAgent)
+                            if (client.isWebOrEmbedded) {
+                                put("Referer", "https://www.youtube.com/")
+                                put("Origin", "https://www.youtube.com")
                             }
+                            if (allowCookies && cookie.isNotBlank()) {
+                                put("Cookie", cookie)
+                            }
+                        }
+
+                        // Priority 1: HLS manifest or muxed >=480p progressive MP4
+                        if (!resp.streamUrl.isNullOrBlank()) {
                             val isHls = resp.streamUrl.contains("manifest.googlevideo.com", true) ||
                                 resp.streamUrl.contains(".m3u8", true)
                             when (probeStream(resp.streamUrl, streamHeaders, isHls)) {
@@ -720,27 +747,70 @@ class YouTubeStreamResolver(
                                 }
                                 ProbeOutcome.INVALID -> {
                                     if (!hasAuth) {
-                                        clientCooldownUntilMs[client.clientName] = System.currentTimeMillis() + CLIENT_COOLDOWN_MS
+                                        clientCooldownUntilMs[client.clientName] =
+                                            System.currentTimeMillis() + CLIENT_COOLDOWN_MS
                                     }
                                 }
                                 ProbeOutcome.TRANSIENT_ERROR -> Unit
                             }
-                        } else if (resp.blocked && !hasAuth) {
-                            clientCooldownUntilMs[client.clientName] = System.currentTimeMillis() + CLIENT_COOLDOWN_MS
                         }
-                        Triple(client, resp, winner)
+
+                        // Priority 2 (SmartTube breakthrough): adaptive H.264/VP9 video + AAC/Opus audio via MergingMediaSource
+                        if (winner == null && resp.adaptivePair != null && !preferLive) {
+                            val pair = resp.adaptivePair
+                            when (probeStream(pair.videoUrl, streamHeaders, isHls = false)) {
+                                ProbeOutcome.VALID -> {
+                                    clientCooldownUntilMs.remove(client.clientName)
+                                    winner = InnerTubeAttemptResult(
+                                        userAgent = client.userAgent,
+                                        streamHeaders = streamHeaders,
+                                        requiresLogin = false,
+                                        clientName = client.clientName,
+                                        adaptiveVideoUrl = pair.videoUrl,
+                                        adaptiveAudioUrl = pair.audioUrl,
+                                        adaptiveVideoHeight = pair.videoHeight
+                                    )
+                                }
+                                ProbeOutcome.INVALID -> {
+                                    if (!hasAuth) {
+                                        clientCooldownUntilMs[client.clientName] =
+                                            System.currentTimeMillis() + CLIENT_COOLDOWN_MS
+                                    }
+                                }
+                                ProbeOutcome.TRANSIENT_ERROR -> Unit
+                            }
+                        }
+
+                        if (winner == null && resp.streamUrl.isNullOrBlank() && resp.adaptivePair == null &&
+                            resp.blocked && !hasAuth
+                        ) {
+                            clientCooldownUntilMs[client.clientName] =
+                                System.currentTimeMillis() + CLIENT_COOLDOWN_MS
+                        }
+                        resultsChannel.trySend(resp to winner)
                     }
-                }.awaitAll()
+                }
+
+                var loginRequiredHits = 0
+                var triedCount = 0
+                try {
+                    repeat(jobs.size) {
+                        val (resp, winner) = resultsChannel.receive()
+                        triedCount += 1
+                        if (winner != null) {
+                            jobs.forEach { it.cancel() }
+                            return@coroutineScope winner
+                        }
+                        if (resp.loginRequired) loginRequiredHits += 1
+                    }
+                    InnerTubeAttemptResult(
+                        requiresLogin = triedCount > 0 && loginRequiredHits >= (triedCount + 1) / 2
+                    )
+                } finally {
+                    resultsChannel.close()
+                }
             }
-            for ((_, resp, winner) in results) {
-                triedCount += 1
-                if (winner != null) return winner
-                if (resp.loginRequired) loginRequiredHits += 1
-            }
-        }
-        return InnerTubeAttemptResult(
-            requiresLogin = triedCount > 0 && loginRequiredHits >= (triedCount + 1) / 2
-        )
+        } ?: InnerTubeAttemptResult(requiresLogin = false)
     }
 
     private enum class ProbeOutcome { VALID, INVALID, TRANSIENT_ERROR }
@@ -774,7 +844,12 @@ class YouTubeStreamResolver(
                 head.startsWith("#EXTM3U")
             } else {
                 val isHtml = contentType.contains("text/html") || head.startsWith("<")
-                !isHtml && (contentType.startsWith("video/") || contentType.contains("octet-stream") || code == 206)
+                !isHtml && (
+                    contentType.startsWith("video/") ||
+                        contentType.startsWith("audio/") ||
+                        contentType.contains("octet-stream") ||
+                        code == 206
+                    )
             }
             if (valid) ProbeOutcome.VALID else ProbeOutcome.INVALID
         }
@@ -796,6 +871,7 @@ class YouTubeStreamResolver(
             put("clientVersion", spec.clientVersion)
             put("hl", "zh-TW")
             put("gl", "TW")
+            put("userAgent", spec.userAgent)
             if (visitorData.isNotBlank()) {
                 put("visitorData", visitorData)
             }
@@ -833,6 +909,7 @@ class YouTubeStreamResolver(
             .header("Accept", "application/json")
             .header("X-YouTube-Client-Name", spec.clientId)
             .header("X-YouTube-Client-Version", spec.clientVersion)
+            .header("X-Goog-Api-Format-Version", "2")
 
         if (visitorData.isNotBlank()) {
             reqBuilder.header("X-Goog-Visitor-Id", visitorData)
@@ -870,6 +947,11 @@ class YouTubeStreamResolver(
             } else {
                 null
             }
+            val adaptivePair = if (!preferLive && stream.isNullOrBlank()) {
+                extractAdaptivePairFromInnerTubeJson(text, maxHeight)
+            } else {
+                null
+            }
             val root = runCatching { JSONObject(text) }.getOrNull()
             val status = root?.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
             val reason = root?.optJSONObject("playabilityStatus")?.optString("reason").orEmpty()
@@ -879,7 +961,8 @@ class YouTubeStreamResolver(
             val blocked = loginRequired || status.equals("ERROR", ignoreCase = true)
             SingleClientResponse(
                 streamUrl = stream,
-                blocked = stream.isNullOrBlank() && blocked,
+                adaptivePair = adaptivePair,
+                blocked = stream.isNullOrBlank() && adaptivePair == null && blocked,
                 loginRequired = loginRequired
             )
         }
@@ -905,17 +988,19 @@ class YouTubeStreamResolver(
         private const val CACHE_HLS_TTL_MS = 10L * 60L * 1000L
         private const val CACHE_EMBED_TTL_MS = 6L * 60L * 1000L
         private const val CACHE_PLAYLIST_TTL_MS = 10L * 60L * 1000L
-        private const val CACHE_LOGIN_REQUIRED_TTL_MS = 3L * 60L * 1000L
-        private const val CLIENT_COOLDOWN_MS = 5L * 60L * 1000L
-        private const val INNERTUBE_TOTAL_BUDGET_MS = 3_800L
+        private const val CACHE_LOGIN_REQUIRED_TTL_MS = 90L * 1000L
+        private const val CLIENT_COOLDOWN_MS = 2L * 60L * 1000L
+        private const val INNERTUBE_TOTAL_BUDGET_MS = 3_400L
         private const val VISITOR_DATA_TTL_MS = 20L * 60L * 1000L
         private const val MAX_TITLE_LEN = 60
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         private val probeClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
-                .connectTimeout(3000, TimeUnit.MILLISECONDS)
-                .readTimeout(3500, TimeUnit.MILLISECONDS)
+                .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+                .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+                .connectTimeout(1800, TimeUnit.MILLISECONDS)
+                .readTimeout(2200, TimeUnit.MILLISECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .build()
@@ -1910,6 +1995,160 @@ class YouTubeStreamResolver(
                 }
             }
             bestAvcUrl ?: fallbackUrl
+        }.getOrNull()
+
+        /**
+         * SmartTube-style adaptive stream pairing: selects the best direct H.264/VP9 video-only stream
+         * (capped at [maxHeight], avoiding AV1 unless no other codec exists) paired with the best direct
+         * AAC/Opus audio-only stream so ExoPlayer can play HD VOD/playlist videos natively via MergingMediaSource.
+         */
+        fun extractAdaptivePairFromInnerTubeJson(
+            jsonText: String,
+            maxHeight: Int = 1080
+        ): AdaptiveStreamPair? = runCatching {
+            val capHeight = maxHeight.coerceIn(360, 1080)
+            val root = JSONObject(jsonText)
+            val status = root.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
+            if (!status.equals("OK", ignoreCase = true)) return@runCatching null
+            val adaptive = root.optJSONObject("streamingData")?.optJSONArray("adaptiveFormats")
+                ?: return@runCatching null
+
+            var bestAvcUrl: String? = null
+            var bestAvcHeight = -1
+            var bestAvcBitrate = -1
+            var bestAvcMime = ""
+
+            var bestVp9Url: String? = null
+            var bestVp9Height = -1
+            var bestVp9Bitrate = -1
+            var bestVp9Mime = ""
+
+            var bestAv1Url: String? = null
+            var bestAv1Height = -1
+            var bestAv1Bitrate = -1
+            var bestAv1Mime = ""
+
+            var bestAacUrl: String? = null
+            var bestAacBitrate = -1
+            var bestAacMime = ""
+
+            var bestOpusUrl: String? = null
+            var bestOpusBitrate = -1
+            var bestOpusMime = ""
+
+            for (i in 0 until adaptive.length()) {
+                val item = adaptive.optJSONObject(i) ?: continue
+                val url = item.optString("url").trim()
+                if (!url.startsWith("https://", true) && !url.startsWith("http://", true)) continue
+                val mime = item.optString("mimeType").lowercase(Locale.ROOT)
+                val bitrate = item.optInt("averageBitrate", item.optInt("bitrate", 0))
+
+                if (mime.startsWith("video/")) {
+                    val height = item.optInt("height", 0)
+                    if (height <= 0 || height > capHeight) continue
+                    val isAvc = mime.contains("avc1") || mime.contains("h264")
+                    val isVp9 = mime.contains("vp9") || mime.contains("vp09")
+                    val isAv1 = mime.contains("av01")
+                    when {
+                        isAvc -> {
+                            val better = height > bestAvcHeight ||
+                                (height == bestAvcHeight && bitrate in (bestAvcBitrate + 1)..10_000_000)
+                            if (better || bestAvcUrl == null) {
+                                bestAvcUrl = url
+                                bestAvcHeight = height
+                                bestAvcBitrate = bitrate
+                                bestAvcMime = mime
+                            }
+                        }
+                        isVp9 -> {
+                            val better = height > bestVp9Height ||
+                                (height == bestVp9Height && bitrate in (bestVp9Bitrate + 1)..10_000_000)
+                            if (better || bestVp9Url == null) {
+                                bestVp9Url = url
+                                bestVp9Height = height
+                                bestVp9Bitrate = bitrate
+                                bestVp9Mime = mime
+                            }
+                        }
+                        isAv1 -> {
+                            val better = height > bestAv1Height ||
+                                (height == bestAv1Height && bitrate in (bestAv1Bitrate + 1)..8_000_000)
+                            if (better || bestAv1Url == null) {
+                                bestAv1Url = url
+                                bestAv1Height = height
+                                bestAv1Bitrate = bitrate
+                                bestAv1Mime = mime
+                            }
+                        }
+                    }
+                } else if (mime.startsWith("audio/")) {
+                    val isAac = mime.contains("audio/mp4") || mime.contains("mp4a")
+                    val isOpus = mime.contains("audio/webm") || mime.contains("opus")
+                    when {
+                        isAac -> {
+                            val acceptable = bitrate <= 192_000 || bestAacUrl == null
+                            if (acceptable && (bestAacUrl == null || (bitrate > bestAacBitrate && bitrate <= 192_000))) {
+                                bestAacUrl = url
+                                bestAacBitrate = bitrate
+                                bestAacMime = mime
+                            }
+                        }
+                        isOpus -> {
+                            val acceptable = bitrate <= 192_000 || bestOpusUrl == null
+                            if (acceptable && (bestOpusUrl == null || (bitrate > bestOpusBitrate && bitrate <= 192_000))) {
+                                bestOpusUrl = url
+                                bestOpusBitrate = bitrate
+                                bestOpusMime = mime
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Prefer universally smooth H.264 + AAC; fall back to VP9 + Opus; avoid AV1 unless sole option
+            val chosenVideoUrl: String
+            val chosenVideoHeight: Int
+            val chosenVideoMime: String
+            when {
+                bestAvcUrl != null -> {
+                    chosenVideoUrl = bestAvcUrl
+                    chosenVideoHeight = bestAvcHeight
+                    chosenVideoMime = bestAvcMime
+                }
+                bestVp9Url != null -> {
+                    chosenVideoUrl = bestVp9Url
+                    chosenVideoHeight = bestVp9Height
+                    chosenVideoMime = bestVp9Mime
+                }
+                bestAv1Url != null -> {
+                    chosenVideoUrl = bestAv1Url
+                    chosenVideoHeight = bestAv1Height
+                    chosenVideoMime = bestAv1Mime
+                }
+                else -> return@runCatching null
+            }
+
+            val chosenAudioUrl: String
+            val chosenAudioMime: String
+            when {
+                bestAacUrl != null -> {
+                    chosenAudioUrl = bestAacUrl
+                    chosenAudioMime = bestAacMime
+                }
+                bestOpusUrl != null -> {
+                    chosenAudioUrl = bestOpusUrl
+                    chosenAudioMime = bestOpusMime
+                }
+                else -> return@runCatching null
+            }
+
+            AdaptiveStreamPair(
+                videoUrl = chosenVideoUrl,
+                audioUrl = chosenAudioUrl,
+                videoHeight = chosenVideoHeight,
+                videoMime = chosenVideoMime,
+                audioMime = chosenAudioMime
+            )
         }.getOrNull()
 
         fun buildEmbedUrl(videoId: String): String {

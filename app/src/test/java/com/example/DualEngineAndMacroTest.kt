@@ -989,4 +989,67 @@ class DualEngineAndMacroTest {
         }
         assertEquals(3, checked)
     }
+
+    @Test
+    fun `SmartTube adaptive stream pairing prefers H264 plus AAC, enforces height cap, and YouTube scripts block top-strip clipping`() {
+        val yt = com.example.player.YouTubeStreamResolver
+        val adaptiveJson = """
+            {"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[
+              {"mimeType":"video/mp4; codecs=\"av01.0.08M.08\"","height":720,"bitrate":900000,"url":"https://rr1.googlevideo.com/av1_720"},
+              {"mimeType":"video/webm; codecs=\"vp09.00.31.08\"","height":720,"bitrate":1200000,"url":"https://rr1.googlevideo.com/vp9_720"},
+              {"mimeType":"video/mp4; codecs=\"avc1.64001f\"","height":720,"bitrate":1500000,"url":"https://rr1.googlevideo.com/h264_720"},
+              {"mimeType":"video/mp4; codecs=\"avc1.640028\"","height":1080,"bitrate":3200000,"url":"https://rr1.googlevideo.com/h264_1080"},
+              {"mimeType":"video/mp4; codecs=\"avc1.640028\"","height":1080,"bitrate":4000000,"signatureCipher":"s=enc"},
+              {"mimeType":"audio/webm; codecs=\"opus\"","bitrate":130000,"url":"https://rr1.googlevideo.com/opus_130"},
+              {"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":128000,"url":"https://rr1.googlevideo.com/aac_128"}
+            ]}}
+        """.trimIndent()
+
+        val pair720 = yt.extractAdaptivePairFromInnerTubeJson(adaptiveJson, maxHeight = 720)
+        org.junit.Assert.assertNotNull(pair720)
+        assertEquals("https://rr1.googlevideo.com/h264_720", pair720?.videoUrl)
+        assertEquals("https://rr1.googlevideo.com/aac_128", pair720?.audioUrl)
+        assertEquals(720, pair720?.videoHeight)
+
+        val pair1080 = yt.extractAdaptivePairFromInnerTubeJson(adaptiveJson, maxHeight = 1080)
+        assertEquals("https://rr1.googlevideo.com/h264_1080", pair1080?.videoUrl)
+
+        val videoOnlyJson = """
+            {"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[
+              {"mimeType":"video/mp4; codecs=\"avc1.64001f\"","height":720,"bitrate":1500000,"url":"https://rr1.googlevideo.com/h264_720"}
+            ]}}
+        """.trimIndent()
+        org.junit.Assert.assertNull(yt.extractAdaptivePairFromInnerTubeJson(videoOnlyJson, maxHeight = 720))
+
+        val incomplete = com.example.player.YouTubeStreamResolver.ResolvedYouTube(
+            videoId = "gCNeDWCI0vo",
+            hlsManifestUrl = null,
+            embedUrl = "https://www.youtube.com/embed/gCNeDWCI0vo",
+            watchUrl = "https://www.youtube.com/watch?v=gCNeDWCI0vo",
+            isLive = false,
+            adaptiveVideoUrl = "https://rr1.googlevideo.com/h264_720",
+            adaptiveAudioUrl = null
+        )
+        assertFalse(incomplete.hasNativePlayableStream())
+        assertTrue(incomplete.copy(adaptiveAudioUrl = "https://rr1.googlevideo.com/aac_128").hasNativePlayableStream())
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val raw = context.assets.open("default_scripts.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val arr = org.json.JSONArray(raw)
+        var verified = 0
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val id = obj.optString("id")
+            if (id in setOf("builtin_youtube_live_embed", "builtin_youtube_nocookie_live_embed", "builtin_youtu_be_live_embed")) {
+                verified++
+                val js = obj.getString("jsCode")
+                assertTrue(id, js.contains("function enforceVideoRect("))
+                assertTrue(id, js.contains("#player-container-outer"))
+                assertTrue(id, js.contains("video.html5-main-video"))
+                assertTrue(id, js.contains("cs.contain"))
+                assertTrue(id, js.contains("cs.willChange"))
+            }
+        }
+        assertEquals(3, verified)
+    }
 }

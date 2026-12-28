@@ -335,6 +335,7 @@ class WebViewController(
             // Keep alpha at 1f at all times so HWUI never creates an implicit saveLayer on WebView; the opaque loading curtain hides init frames cleanly.
             webView.alpha = 1f
             webView.visibility = View.VISIBLE
+            webView.requestLayout()
             updateWebViewFocusability()
             activeUserAgent = resolveUserAgent(source.userAgent)
             webView.settings.userAgentString = activeUserAgent
@@ -385,6 +386,7 @@ class WebViewController(
             }
             webView.alpha = 1f
             webView.visibility = View.VISIBLE
+            webView.requestLayout()
             updateWebViewFocusability()
             activeUserAgent = resolveUserAgent(source.userAgent)
             webView.settings.userAgentString = activeUserAgent
@@ -590,7 +592,38 @@ class WebViewController(
                 val fit = activeVideoObjectFit
                 runCatching {
                     webView.evaluateJavascript(
-                        "(function(){window.__TVAUTO_OBJECT_FIT__='$fit';document.querySelectorAll('video').forEach(function(v){if(v.getAttribute('data-tvauto-fs')==='1'&&v.style){v.style.setProperty('top','0','important');v.style.setProperty('left','0','important');v.style.setProperty('right','0','important');v.style.setProperty('bottom','0','important');v.style.setProperty('width','100vw','important');v.style.setProperty('height','100vh','important');v.style.setProperty('object-fit','$fit','important');}});})();",
+                        "(function(){window.__TVAUTO_OBJECT_FIT__='$fit';" +
+                            "document.querySelectorAll('video').forEach(function(v){" +
+                            "if(v.style){" +
+                            "v.style.setProperty('position','fixed','important');" +
+                            "v.style.setProperty('top','0','important');" +
+                            "v.style.setProperty('left','0','important');" +
+                            "v.style.setProperty('right','0','important');" +
+                            "v.style.setProperty('bottom','0','important');" +
+                            "v.style.setProperty('width','100vw','important');" +
+                            "v.style.setProperty('height','100vh','important');" +
+                            "v.style.setProperty('max-width','100vw','important');" +
+                            "v.style.setProperty('max-height','100vh','important');" +
+                            "v.style.setProperty('min-width','100vw','important');" +
+                            "v.style.setProperty('min-height','100vh','important');" +
+                            "v.style.setProperty('margin','0','important');" +
+                            "v.style.setProperty('padding','0','important');" +
+                            "v.style.setProperty('transform','none','important');" +
+                            "v.style.setProperty('object-fit','$fit','important');" +
+                            "}" +
+                            "for(var el=v.parentElement;el&&el!==document.body&&el!==document.documentElement;el=el.parentElement){" +
+                            "try{if(!el.style)continue;" +
+                            "el.style.setProperty('overflow','visible','important');" +
+                            "el.style.setProperty('transform','none','important');" +
+                            "el.style.setProperty('contain','none','important');" +
+                            "el.style.setProperty('perspective','none','important');" +
+                            "el.style.setProperty('will-change','auto','important');" +
+                            "el.style.setProperty('filter','none','important');" +
+                            "el.style.setProperty('clip-path','none','important');" +
+                            "el.style.setProperty('max-height','none','important');" +
+                            "el.style.setProperty('max-width','none','important');" +
+                            "}catch(e){}}" +
+                            "});})();",
                         null
                     )
                 }
@@ -1084,6 +1117,12 @@ class WebViewController(
                             if(!cs||cs.overflow!=='visible')el.style.setProperty('overflow','visible','important');
                             if(cs&&cs.transform&&cs.transform!=='none')el.style.setProperty('transform','none','important');
                             if(cs&&cs.clipPath&&cs.clipPath!=='none')el.style.setProperty('clip-path','none','important');
+                            if(cs&&cs.contain&&cs.contain!=='none')el.style.setProperty('contain','none','important');
+                            if(cs&&cs.perspective&&cs.perspective!=='none')el.style.setProperty('perspective','none','important');
+                            if(cs&&cs.willChange&&cs.willChange!=='auto')el.style.setProperty('will-change','auto','important');
+                            if(cs&&cs.filter&&cs.filter!=='none')el.style.setProperty('filter','none','important');
+                            if(cs&&cs.maxHeight&&cs.maxHeight!=='none')el.style.setProperty('max-height','none','important');
+                            if(cs&&cs.maxWidth&&cs.maxWidth!=='none')el.style.setProperty('max-width','none','important');
                             if(cs&&cs.zIndex&&cs.zIndex!=='auto')el.style.setProperty('z-index','auto','important');
                         }catch(e){}
                     }

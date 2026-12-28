@@ -15,6 +15,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.ParserException
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
 import androidx.media3.datasource.HttpDataSource
@@ -26,6 +27,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -108,9 +110,11 @@ class ExoPlayerController(
     private var activeExtraHeaders: Map<String, String> = emptyMap()
 
     private var activeResolvedUrl: String = ""
+    private var activeCompanionAudioUrl: String? = null
     private var activeMimeType: String? = null
     private var hasRetriedWithoutMimeType: Boolean = false
     private var hasRenderedFirstFrame: Boolean = false
+    private var lastObservedVideoWidth: Int = 0
     private var sessionStartTimeMs: Long = 0L
     private var rebufferCountInSession: Int = 0
     private var forbiddenRetryCandidates: List<RequestHeaders> = emptyList()
@@ -121,8 +125,16 @@ class ExoPlayerController(
     private var hasPerformedStallReseek: Boolean = false
     private var bufferingTimeoutRunnable: Runnable? = null
     private var stallWatchdogRunnable: Runnable? = null
+    private var audioOnlyWatchdogRunnable: Runnable? = null
 
     private val playerListener = object : Player.Listener {
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                lastObservedVideoWidth = videoSize.width
+                cancelAudioOnlyWatchdog()
+            }
+        }
+
         override fun onRenderedFirstFrame() {
             val session = activeSessionId
             hasRenderedFirstFrame = true
@@ -134,6 +146,7 @@ class ExoPlayerController(
                 0L
             }
             cancelBufferingTimeout()
+            cancelAudioOnlyWatchdog()
             scheduleStallWatchdog(session)
             callbacks.onLoadingStateChanged(session, false)
             callbacks.onFirstFrameRenderedWithMetrics(session, ttffMs, rebufferCountInSession)
@@ -144,6 +157,7 @@ class ExoPlayerController(
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
                     cancelStallWatchdog()
+                    cancelAudioOnlyWatchdog()
                     if (hasRenderedFirstFrame) {
                         rebufferCountInSession += 1
                         callbacks.onRebufferEvent(session)
@@ -155,12 +169,16 @@ class ExoPlayerController(
                     cancelBufferingTimeout()
                     callbacks.onLoadingStateChanged(session, false)
                     if (hasRenderedFirstFrame && exoPlayer.playWhenReady) {
+                        cancelAudioOnlyWatchdog()
                         scheduleStallWatchdog(session)
+                    } else if (!hasRenderedFirstFrame && exoPlayer.playWhenReady && lastObservedVideoWidth == 0) {
+                        scheduleAudioOnlyWatchdog(session)
                     }
                 }
                 Player.STATE_ENDED, Player.STATE_IDLE -> {
                     cancelBufferingTimeout()
                     cancelStallWatchdog()
+                    cancelAudioOnlyWatchdog()
                 }
             }
         }
@@ -383,12 +401,14 @@ class ExoPlayerController(
     private fun rebuildPlayerAndReload(preferSoftware: Boolean) {
         val savedSessionId = activeSessionId
         val savedUrl = activeResolvedUrl
+        val savedAudioUrl = activeCompanionAudioUrl
         val savedMimeType = activeMimeType
         val wasVisible = playerView.visibility == View.VISIBLE
         val savedVolume = exoPlayer.volume
 
         cancelBufferingTimeout()
         cancelStallWatchdog()
+        cancelAudioOnlyWatchdog()
         exoPlayer.removeListener(playerListener)
         playerView.player = null
         exoPlayer.release()
@@ -403,15 +423,21 @@ class ExoPlayerController(
         if (savedSessionId != 0L && savedUrl.isNotBlank()) {
             if (wasVisible) playerView.visibility = View.VISIBLE
             callbacks.onLoadingStateChanged(savedSessionId, true)
-            prepareAndPlay(savedSessionId, savedUrl, savedMimeType)
+            prepareAndPlay(savedSessionId, savedUrl, savedMimeType, savedAudioUrl)
         }
     }
 
-    fun play(sessionId: Long, source: StreamSource, extraHeaders: Map<String, String> = emptyMap()) {
+    fun play(
+        sessionId: Long,
+        source: StreamSource,
+        extraHeaders: Map<String, String> = emptyMap(),
+        companionAudioUrl: String? = null
+    ) {
         mainHandler.post {
             activeSessionId = sessionId
             cancelBufferingTimeout()
             cancelStallWatchdog()
+            cancelAudioOnlyWatchdog()
 
             val headerUa = extraHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value?.trim().orEmpty()
             val headerRef = extraHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value?.trim().orEmpty()
@@ -433,6 +459,7 @@ class ExoPlayerController(
             val resolvedUrl = resolveDynamicMacros(source.url, persistentDeviceId, activeUserAgent)
             if (isMulticastScheme(resolvedUrl)) {
                 activeResolvedUrl = ""
+                activeCompanionAudioUrl = null
                 activeMimeType = null
                 playerView.visibility = View.VISIBLE
                 callbacks.onLoadingStateChanged(sessionId, false)
@@ -442,9 +469,11 @@ class ExoPlayerController(
             val preferredMimeType = resolvePreferredMimeType(resolvedUrl)
 
             activeResolvedUrl = resolvedUrl
+            activeCompanionAudioUrl = companionAudioUrl?.trim()?.takeIf { it.isNotBlank() }
             activeMimeType = preferredMimeType
             hasRetriedWithoutMimeType = false
             hasRenderedFirstFrame = false
+            lastObservedVideoWidth = 0
             sessionStartTimeMs = System.currentTimeMillis()
             rebufferCountInSession = 0
             hasAutoFallenBackToSoftware = false
@@ -466,11 +495,16 @@ class ExoPlayerController(
             playerView.visibility = View.VISIBLE
             callbacks.onLoadingStateChanged(sessionId, true)
 
-            prepareAndPlay(sessionId, resolvedUrl, preferredMimeType)
+            prepareAndPlay(sessionId, resolvedUrl, preferredMimeType, activeCompanionAudioUrl)
         }
     }
 
-    private fun prepareAndPlay(sessionId: Long, resolvedUrl: String, mimeType: String?) {
+    private fun prepareAndPlay(
+        sessionId: Long,
+        resolvedUrl: String,
+        mimeType: String?,
+        companionAudioUrl: String? = activeCompanionAudioUrl
+    ) {
         val dataSourceFactory = buildDataSourceFactory(activeUserAgent, activeReferer, activeOrigin, activeExtraHeaders)
         val mediaItemBuilder = MediaItem.Builder().setUri(resolvedUrl)
         if (!mimeType.isNullOrBlank()) {
@@ -501,7 +535,7 @@ class ExoPlayerController(
 
         val mediaItem = mediaItemBuilder.build()
         val errorPolicy = FastFailLiveLoadErrorHandlingPolicy(MIN_LOADABLE_RETRY_COUNT)
-        val mediaSource = if (mimeType == MimeTypes.APPLICATION_M3U8) {
+        val primarySource = if (mimeType == MimeTypes.APPLICATION_M3U8) {
             HlsMediaSource.Factory(dataSourceFactory)
                 .setAllowChunklessPreparation(true)
                 .setTimestampAdjusterInitializationTimeoutMs(HLS_TIMESTAMP_ADJUSTER_TIMEOUT_MS)
@@ -514,8 +548,18 @@ class ExoPlayerController(
                 .createMediaSource(mediaItem)
         }
 
+        val finalMediaSource = if (!companionAudioUrl.isNullOrBlank()) {
+            val audioSource = DefaultMediaSourceFactory(appContext)
+                .setDataSourceFactory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(errorPolicy)
+                .createMediaSource(MediaItem.fromUri(companionAudioUrl))
+            MergingMediaSource(primarySource, audioSource)
+        } else {
+            primarySource
+        }
+
         // Reuse the existing surface cleanly without blanking when switching between live streams
-        exoPlayer.setMediaSource(mediaSource, /* resetPosition = */ true)
+        exoPlayer.setMediaSource(finalMediaSource, /* resetPosition = */ true)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
         scheduleBufferingTimeout(sessionId)
@@ -645,13 +689,16 @@ class ExoPlayerController(
         runOnMainImmediate {
             cancelBufferingTimeout()
             cancelStallWatchdog()
+            cancelAudioOnlyWatchdog()
             activeSessionId = 0L
             activeResolvedUrl = ""
+            activeCompanionAudioUrl = null
             activeMimeType = null
             activeOrigin = ""
             activeExtraHeaders = emptyMap()
             hasRetriedWithoutMimeType = false
             hasRenderedFirstFrame = false
+            lastObservedVideoWidth = 0
             sessionStartTimeMs = 0L
             rebufferCountInSession = 0
             behindLiveRecoveries = 0
@@ -676,6 +723,7 @@ class ExoPlayerController(
     fun release() {
         cancelBufferingTimeout()
         cancelStallWatchdog()
+        cancelAudioOnlyWatchdog()
         mainHandler.post {
             exoPlayer.removeListener(playerListener)
             playerView.player = null
@@ -746,6 +794,36 @@ class ExoPlayerController(
     private fun cancelStallWatchdog() {
         stallWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         stallWatchdogRunnable = null
+    }
+
+    /**
+     * Detects audio-only playback (e.g. unsupported VP9/AV1 video codec or audio-only stream)
+     * and automatically retries once with the software decoder before failing over cleanly.
+     */
+    private fun scheduleAudioOnlyWatchdog(sessionId: Long) {
+        cancelAudioOnlyWatchdog()
+        if (sessionId == 0L) return
+        val runnable = Runnable {
+            if (sessionId != activeSessionId) return@Runnable
+            if (hasRenderedFirstFrame || lastObservedVideoWidth > 0) return@Runnable
+            if (!exoPlayer.playWhenReady || exoPlayer.playbackState != Player.STATE_READY) return@Runnable
+            if (!useSoftwareDecoder && !hasAutoFallenBackToSoftware && activeResolvedUrl.isNotBlank()) {
+                hasAutoFallenBackToSoftware = true
+                useSoftwareDecoder = true
+                callbacks.onLoadingStateChanged(sessionId, true)
+                rebuildPlayerAndReload(preferSoftware = true)
+            } else {
+                callbacks.onLoadingStateChanged(sessionId, false)
+                callbacks.onStreamError(sessionId, "仅检测到音频无画面，正在切换线路")
+            }
+        }
+        audioOnlyWatchdogRunnable = runnable
+        mainHandler.postDelayed(runnable, AUDIO_ONLY_WATCHDOG_MS)
+    }
+
+    private fun cancelAudioOnlyWatchdog() {
+        audioOnlyWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        audioOnlyWatchdogRunnable = null
     }
 
     @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
@@ -865,6 +943,7 @@ class ExoPlayerController(
         private const val STALL_MIN_PROGRESS_MS = 250L
         private const val STALL_RESEEK_TICKS = 2
         private const val STALL_FAILOVER_TICKS = 3
+        private const val AUDIO_ONLY_WATCHDOG_MS = 2_400L
         private const val OKHTTP_MAX_REQUESTS = 48
         private const val OKHTTP_MAX_REQUESTS_PER_HOST = 16
         private const val MIN_LOADABLE_RETRY_COUNT = 2

@@ -35,7 +35,7 @@ import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
+import com.example.ui.AppleDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -759,6 +759,8 @@ class MainActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        binding.ivDrawerBrandIcon.clipToOutline = true
+        binding.ivManageBrandIcon.clipToOutline = true
         listOf(binding.playerView, binding.webView).forEach {
             it.isFocusable = false
             it.isFocusableInTouchMode = false
@@ -1754,7 +1756,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         binding.btnResetDefaults.setOnClickListener {
-            AlertDialog.Builder(this)
+            AppleDialog.Builder(this)
                 .setTitle("重置全部默认源？")
                 .setMessage("这将清空你导入的自定义频道、脚本和收藏，并恢复出厂默认。\n\n如果只想找回删除的内置源，请使用上方的“恢复同步内置源”。")
                 .setNegativeButton("取消", null)
@@ -1784,7 +1786,7 @@ class MainActivity : AppCompatActivity() {
             recLabel,
             "删除此频道（可随时恢复）"
         )
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle(ch.name)
             .setItems(actions) { _, which ->
                 when (which) {
@@ -1806,7 +1808,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun confirmAndDeleteChannel(ch: Channel, preservePos: Int) {
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle("删除「${ch.name}」？")
             .setMessage("删除后重启或同步订阅都不会再出现。\n若之后需要找回，可在控制中心一键「恢复同步内置源」。")
             .setNegativeButton("取消", null)
@@ -1841,7 +1843,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             "删除后该线路不会再自动出现。需要时可在控制中心一键「恢复同步内置源」。"
         }
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle(title)
             .setMessage(message)
             .setNegativeButton("取消", null)
@@ -3415,7 +3417,7 @@ class MainActivity : AppCompatActivity() {
         val currentPref = dualEngine.getYouTubeQualityPref()
         val checkedIdx = options.indexOf(currentPref).coerceAtLeast(0)
         val labels = options.map { it.displayLabel }.toTypedArray()
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle("选择 YouTube 画质")
             .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
                 val chosen = options.getOrNull(which) ?: return@setSingleChoiceItems
@@ -3452,7 +3454,7 @@ class MainActivity : AppCompatActivity() {
             val info = youtubeMetaResolver.fetchVideoList(playlistUrl, maxItems = 40, forceRefresh = forceRefresh)
             if (isFinishing || isDestroyed) return@launch
             if (info == null || info.videos.isEmpty()) {
-                AlertDialog.Builder(this@MainActivity)
+                AppleDialog.Builder(this@MainActivity)
                     .setTitle(channel.name)
                     .setMessage("暂时未能解析到可选视频，请确认网络可访问 YouTube，或直接打开网页浏览选择。")
                     .setPositiveButton("直接打开播放页") { _, _ ->
@@ -3472,7 +3474,12 @@ class MainActivity : AppCompatActivity() {
                 "${i + 1}. $badge${item.title}$meta"
             }.toTypedArray()
 
-            AlertDialog.Builder(this@MainActivity)
+            lifecycleScope.launch(Dispatchers.IO) {
+                info.videos.take(2).forEach { item ->
+                    runCatching { youtubeMetaResolver.prewarm(item.watchUrl()) }
+                }
+            }
+            AppleDialog.Builder(this@MainActivity)
                 .setTitle("${info.title}（共 ${info.videos.size} 个视频）")
                 .setItems(labels) { _, which ->
                     val chosen = info.videos.getOrNull(which) ?: return@setItems
@@ -3713,7 +3720,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun maybeShowYouTubeUnlockDialog(channel: Channel) {
         if (!promptedYouTubeUnlockIds.add(channel.id)) return
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle("YouTube 需要验证解锁")
             .setMessage("当前网络触发了 YouTube 登录/人机验证。点击“去登录解锁”将在手机版网页中打开，完成一次登录后所有 YouTube 频道均可自动恢复高清直连。")
             .setPositiveButton("去登录解锁") { _, _ ->
@@ -4365,7 +4372,7 @@ class MainActivity : AppCompatActivity() {
             endTimes.add(curProg.endMs)
         }
         labels.add("切换录制格式与高级设置（当前：${settings.format.displayName}）")
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle("录制「${channel.name}」· ${settings.format.shortBadge}")
             .setItems(labels.toTypedArray()) { _, which ->
                 if (which < endTimes.size) {
@@ -4398,7 +4405,7 @@ class MainActivity : AppCompatActivity() {
             "默认定时时长：$durLabel",
             "存储空间保护阈值：${s.minFreeSpaceMb} MB"
         )
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle("高级录制设置")
             .setItems(items) { _, which ->
                 when (which) {
@@ -4427,7 +4434,7 @@ class MainActivity : AppCompatActivity() {
             val mark = if (fmt == cur.format) "✓ " else ""
             "$mark${fmt.displayName}\n    ${fmt.description}"
         }.toTypedArray()
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle("选择录制格式")
             .setItems(labels) { _, which ->
                 val chosen = formats[which]
@@ -4446,7 +4453,7 @@ class MainActivity : AppCompatActivity() {
             val mark = if (p == cur.qualityPolicy) "✓ " else ""
             "$mark${p.displayName}\n    ${p.description}"
         }.toTypedArray()
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle("选择录制画质策略")
             .setItems(labels) { _, which ->
                 val chosen = policies[which]
@@ -4464,7 +4471,7 @@ class MainActivity : AppCompatActivity() {
             val mark = if (p == cur.reconnectPolicy) "✓ " else ""
             "$mark${p.displayName}"
         }.toTypedArray()
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle("断流自动续录策略")
             .setItems(labels) { _, which ->
                 val chosen = policies[which]
@@ -4488,7 +4495,7 @@ class MainActivity : AppCompatActivity() {
             val mark = if (mins == cur.defaultDurationMinutes) "✓ " else ""
             "$mark$text"
         }.toTypedArray()
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle("一键录制默认时长")
             .setItems(labels) { _, which ->
                 val (mins, text) = options[which]
@@ -4507,7 +4514,7 @@ class MainActivity : AppCompatActivity() {
             val txt = if (mb >= 1024) "${mb / 1024} GB" else "$mb MB"
             "${mark}剩余低于 $txt 时自动安全停录"
         }.toTypedArray()
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle("存储空间保护阈值")
             .setItems(labels) { _, which ->
                 val mb = options[which]
@@ -4556,7 +4563,7 @@ class MainActivity : AppCompatActivity() {
                 }
         }
 
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle("导出 MP4 · ${item.channelName}")
             .setItems(options.toTypedArray()) { _, which -> actions[which]() }
             .setNegativeButton("取消", null)
@@ -4571,7 +4578,7 @@ class MainActivity : AppCompatActivity() {
             "查看文件详情",
             "删除此录像"
         )
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle(item.programTitle.ifBlank { item.channelName })
             .setItems(options) { _, which ->
                 when (which) {
@@ -4587,12 +4594,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showRenameRecordingDialog(item: RecordingItem) {
+        val padH = (14 * resources.displayMetrics.density).toInt()
+        val padV = (10 * resources.displayMetrics.density).toInt()
         val input = EditText(this).apply {
             setText(item.programTitle)
             hint = "输入节目标题或备注名称"
             setSingleLine(true)
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_input_field)
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.white))
+            setHintTextColor(ContextCompat.getColor(this@MainActivity, R.color.tivi_text_muted))
+            textSize = 14f
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+            typeface = androidx.core.content.res.ResourcesCompat.getFont(this@MainActivity, R.font.inter)
+            setPadding(padH, padV, padH, padV)
         }
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle("重命名录像")
             .setView(input)
             .setNegativeButton("取消", null)
@@ -4620,7 +4636,7 @@ class MainActivity : AppCompatActivity() {
             if (item.errorMessage.isNotBlank()) appendLine("状态备注：${item.errorMessage}")
             append("路径：${item.filePathOrUri}")
         }
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle("录像详情")
             .setMessage(details)
             .setNeutralButton("导出 MP4") { _, _ -> showRecordingExportMenu(item) }
@@ -4649,7 +4665,7 @@ class MainActivity : AppCompatActivity() {
         if (isRecordingPlaybackActive) {
             options.add("退出回放并返回直播")
         }
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle("REC ${StreamRecorderMath.formatDuration(active.durationSec)} · ${active.formatLabel} · ${active.channelName}")
             .setItems(options.toTypedArray()) { _, which ->
                 val picked = options[which]
@@ -4798,7 +4814,7 @@ class MainActivity : AppCompatActivity() {
         }.toMutableList()
         labels.add("＋ 选择外接存储目录（SD卡 / U盘 / 文件夹）")
 
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle("选择录制存储位置")
             .setItems(labels.toTypedArray()) { _, which ->
                 if (which == locations.size) {
@@ -4857,7 +4873,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun confirmDeleteRecording(item: RecordingItem) {
-        AlertDialog.Builder(this)
+        AppleDialog.Builder(this)
             .setTitle("删除这段录像？")
             .setMessage("${item.channelName} · ${item.displayFormatTag()} · ${StreamRecorderMath.formatDuration(item.durationSec)} · ${StreamRecorderMath.formatBytes(item.bytesWritten)}")
             .setNegativeButton("取消", null)

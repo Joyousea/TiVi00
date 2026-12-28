@@ -94,7 +94,7 @@
                 android:layout_width="26dp"
                 android:layout_height="26dp"
                 android:layout_marginTop="24dp"
-                android:indeterminateTint="#CCFFFFFF"
+                android:indeterminateTint="@color/apple_spinner_tint"
                 android:visibility="gone" />
         </LinearLayout>
     </FrameLayout>
@@ -622,13 +622,14 @@
                 android:paddingBottom="10dp">
 
                 <ImageView
+                    android:id="@+id/ivDrawerBrandIcon"
                     android:layout_width="28dp"
                     android:layout_height="28dp"
                     android:layout_marginEnd="10dp"
                     android:background="@drawable/bg_brand_icon_frame"
                     android:contentDescription="@null"
-                    android:padding="1dp"
-                    android:scaleType="fitCenter"
+                    android:foreground="@drawable/bg_brand_icon_rim"
+                    android:scaleType="centerCrop"
                     android:src="@drawable/tiviauto_liquid_icon_fg" />
 
                 <TextView
@@ -1439,14 +1440,15 @@
                     android:paddingBottom="6dp">
 
                     <ImageView
+                        android:id="@+id/ivManageBrandIcon"
                         android:layout_width="24dp"
                         android:layout_height="24dp"
                         android:layout_marginStart="2dp"
                         android:layout_marginEnd="8dp"
                         android:background="@drawable/bg_brand_icon_frame"
                         android:contentDescription="@null"
-                        android:padding="1dp"
-                        android:scaleType="fitCenter"
+                        android:foreground="@drawable/bg_brand_icon_rim"
+                        android:scaleType="centerCrop"
                         android:src="@drawable/tiviauto_liquid_icon_fg" />
 
                     <TextView
@@ -2795,7 +2797,7 @@
                         android:fontFeatureSettings="tnum"
                         android:maxLines="1"
                         android:text="00:00 · 0 B"
-                        android:textColor="#FFDAD8"
+                        android:textColor="@color/apple_danger_text"
                         android:textSize="11.5sp" />
                 </LinearLayout>
 

@@ -88,6 +88,7 @@ class DualEngineManager(
     private var prewarmAdjacentJob: Job? = null
     private var pendingYoutubeFallbackQueue = ArrayDeque<YouTubeFallbackStage>()
     private var pendingYoutubeSourceIndex: Int? = null
+    private var pendingYoutubeKnownIsLiveHint: Boolean? = null
     private var lastYoutubeRestrictedReason: Boolean = false
     private var lastSwitchRequestIndex: Int = -1
     private var lastSwitchRequestTimeMs: Long = 0L
@@ -206,6 +207,7 @@ class DualEngineManager(
             val smartIndex = sourceHealthTracker.selectBestInitialIndex(channel.sources, safeIndex)
             currentChannel = channel.deepCopy()
             attemptedIndices.clear()
+            pendingYoutubeKnownIsLiveHint = null
             pausedByFocusLoss = false
             userPaused = false
             lastSwitchRequestIndex = -1
@@ -261,6 +263,8 @@ class DualEngineManager(
             )
             currentChannel = parentChannel.copy(sources = mutableListOf(tempSource))
             attemptedIndices.clear()
+            clearTakeoverState()
+            pendingYoutubeKnownIsLiveHint = videoItem.isLive
             pausedByFocusLoss = false
             userPaused = false
             requestAudioFocus()
@@ -345,8 +349,9 @@ class DualEngineManager(
                         exoController.prewarmSource(bestSrc.url, bestSrc.userAgent, bestSrc.referer)
                     }
                     EngineType.WEB -> {
-                        if (warmedYoutubeCount < 1 &&
-                            webController.hasYouTubeLoginCookie() &&
+                        // SmartTube-style zapping: prewarm up to 2 adjacent YouTube channels even when anonymous
+                        // (cookie-free native InnerTube clients avoid bot walls without needing login).
+                        if (warmedYoutubeCount < 2 &&
                             YouTubeStreamResolver.isYouTubeUrl(bestSrc.url) &&
                             youtubeResolver.getCached(bestSrc.url) == null &&
                             !youtubeResolver.isInnerTubeCoolingDown()
@@ -589,16 +594,18 @@ class DualEngineManager(
                         applyResolvedYouTube(sessionId, channel, sourceIndex, source, cachedYt)
                         return
                     }
-                    listener.onOsdNotice(if (hasYtAuth) "正在解析 YouTube 高清直播流…" else "正在解析 YouTube 播放源…")
+                    listener.onOsdNotice(if (hasYtAuth) "正在解析 YouTube 高清直播流…" else "正在解析 YouTube 高清直连…")
                     val effHeight = getEffectiveYouTubeQuality().maxHeight
+                    val liveHint = pendingYoutubeKnownIsLiveHint
                     youtubeResolveJob = scope.launch {
-                        // Always try InnerTube native HLS/MP4 resolution (ANDROID_VR / IOS / VISIONOS / etc.).
+                        // Always try InnerTube native HLS/adaptive/MP4 resolution (ANDROID_VR / IOS / VISIONOS / etc.).
                         // Anonymous cookies are never sent to native clients (shouldSendCookiesToClient), and
                         // cooling-down clients are skipped in 0ms without blocking WebView fallback.
                         val resolved = youtubeResolver.resolve(
                             source.url,
                             maxHeight = effHeight,
-                            skipInnerTube = false
+                            skipInnerTube = false,
+                            knownIsLive = liveHint
                         )
                         runOnMainImmediate {
                             if (sessionId != currentSessionId) return@runOnMainImmediate
@@ -703,6 +710,40 @@ class DualEngineManager(
                     label = source.label
                 ),
                 extraHeaders = headers
+            )
+        } else if (!resolved.adaptiveVideoUrl.isNullOrBlank() && !resolved.adaptiveAudioUrl.isNullOrBlank()) {
+            // SmartTube-style dual-stream native playback (MergingMediaSource: H.264/VP9 video + AAC/Opus audio)
+            val clientUa = resolved.hlsUserAgent?.takeIf { it.isNotBlank() }
+                ?: ExoPlayerController.DEFAULT_BROWSER_UA
+            val headers = LinkedHashMap<String, String>()
+            if (resolved.hlsExtraHeaders.isNotEmpty()) {
+                headers.putAll(resolved.hlsExtraHeaders)
+            } else {
+                headers["User-Agent"] = clientUa
+            }
+            activeTakeoverWebSourceIndex = sourceIndex
+            activeTakeoverWebUrl = source.url
+            activeTakeoverSniffedUrl = resolved.adaptiveVideoUrl
+            activeTakeoverHeaders = headers
+            currentEngineType = EngineType.EXO
+            silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true, preserveExoSurface = true)
+            listener.onEngineChanged(activeCh, sourceIndex, EngineType.EXO)
+            listener.onLoadingChanged(true)
+            val qTag = if (resolved.adaptiveVideoHeight > 0) " ${resolved.adaptiveVideoHeight}p" else ""
+            val clientTag = resolved.resolvedClientName.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+            listener.onOsdNotice("已转原生直连$qTag$clientTag")
+            exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+            exoController.play(
+                sessionId = sessionId,
+                source = StreamSource(
+                    url = resolved.adaptiveVideoUrl,
+                    engine = EngineType.EXO,
+                    userAgent = headers["User-Agent"].orEmpty(),
+                    referer = headers["Referer"].orEmpty(),
+                    label = source.label
+                ),
+                extraHeaders = headers,
+                companionAudioUrl = resolved.adaptiveAudioUrl
             )
         } else {
             // If InnerTube is blocked AND we have a verified official direct HLS fallback, use it immediately!
@@ -1049,6 +1090,7 @@ class DualEngineManager(
         activeTakeoverHeaders = emptyMap()
         pendingYoutubeFallbackQueue.clear()
         pendingYoutubeSourceIndex = null
+        pendingYoutubeKnownIsLiveHint = null
         lastYoutubeRestrictedReason = false
     }
 
