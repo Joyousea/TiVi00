@@ -1143,4 +1143,54 @@ class DualEngineAndMacroTest {
         }
         assertEquals(3, checked)
     }
+
+    @Test
+    fun `YouTube VOD audio scoring prefers original track and mobile WebView keeps video layer unoccluded`() {
+        val yt = com.example.player.YouTubeStreamResolver
+        val adaptiveJson = """
+            {
+              "playabilityStatus": {"status": "OK"},
+              "streamingData": {
+                "adaptiveFormats": [
+                  {"mimeType": "video/mp4; codecs=\"avc1.64001f\"", "height": 720, "bitrate": 1800000, "url": "https://rr1.googlevideo.com/videoplayback?itag=136"},
+                  {"mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 160000, "url": "https://rr1.googlevideo.com/videoplayback?itag=140&acont=dubbed-auto", "audioTrack": {"displayName": "Spanish (dubbed)", "audioIsDefault": false}},
+                  {"mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128000, "url": "https://rr1.googlevideo.com/videoplayback?itag=140&acont=original", "audioTrack": {"displayName": "English original", "audioIsDefault": true}},
+                  {"mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 140000, "isDrc": true, "url": "https://rr1.googlevideo.com/videoplayback?itag=140&drc=1"}
+                ]
+              }
+            }
+        """.trimIndent()
+        val pair = yt.extractAdaptivePairFromInnerTubeJson(adaptiveJson, maxHeight = 720)
+        org.junit.Assert.assertNotNull(pair)
+        assertEquals(720, pair?.videoHeight)
+        assertTrue(pair?.audioUrl?.contains("acont=original") == true)
+
+        val fallbackResolved = com.example.player.YouTubeStreamResolver.ResolvedYouTube(
+            videoId = "4blYl9eVNEY",
+            hlsManifestUrl = null,
+            embedUrl = yt.buildEmbedUrl("4blYl9eVNEY"),
+            watchUrl = yt.buildWatchUrl("4blYl9eVNEY"),
+            isLive = false,
+            fallbackProgressiveUrl = "https://rr1.googlevideo.com/videoplayback?itag=18"
+        )
+        assertTrue(fallbackResolved.hasNativePlayableStream())
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val raw = context.assets.open("default_scripts.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val arr = org.json.JSONArray(raw)
+        var checked = 0
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val id = obj.optString("id")
+            if (id in setOf("builtin_youtube_live_embed", "builtin_youtube_nocookie_live_embed", "builtin_youtu_be_live_embed")) {
+                checked++
+                val js = obj.getString("jsCode")
+                assertTrue(id, js.contains("background:transparent!important;"))
+                assertTrue(id, js.contains("ytm-cinematics-container"))
+                assertTrue(id, js.contains("ytm-playlist-panel-video-renderer"))
+                assertFalse(id, js.contains("if (solidBg) v.style.setProperty(\"background\", \"#000\""))
+            }
+        }
+        assertEquals(3, checked)
+    }
 }

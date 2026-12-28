@@ -263,12 +263,10 @@ class DualEngineManager(
             )
             currentChannel = parentChannel.copy(sources = mutableListOf(tempSource))
             attemptedIndices.clear()
-            clearTakeoverState()
-            pendingYoutubeKnownIsLiveHint = videoItem.isLive
             pausedByFocusLoss = false
             userPaused = false
             requestAudioFocus()
-            startSourceInternal(0)
+            startSourceInternal(0, knownIsLiveOverride = videoItem.isLive)
             listener.onOsdNotice("正在播放：${videoItem.title.take(20)}")
         }
     }
@@ -511,11 +509,16 @@ class DualEngineManager(
         return label
     }
 
-    private fun startSourceInternal(sourceIndex: Int, skipSniffCache: Boolean = false) {
+    private fun startSourceInternal(
+        sourceIndex: Int,
+        skipSniffCache: Boolean = false,
+        knownIsLiveOverride: Boolean? = null
+    ) {
         val channel = currentChannel ?: return
         val source = channel.sources.getOrNull(sourceIndex) ?: return
 
         clearTakeoverState()
+        pendingYoutubeKnownIsLiveHint = knownIsLiveOverride
 
         val sessionId = sessionCounter.incrementAndGet()
         currentSessionId = sessionId
@@ -619,16 +622,11 @@ class DualEngineManager(
                                     Regex("""^https?://(?:www\.)?youtube\.com/""", RegexOption.IGNORE_CASE),
                                     "https://m.youtube.com/"
                                 )
-                                if (!source.url.contains("://m.youtube.com/", ignoreCase = true) &&
-                                    mobileCandidate != source.url
-                                ) {
-                                    pendingYoutubeFallbackQueue.addLast(
-                                        YouTubeFallbackStage.MobileWatch(mobileCandidate, source)
-                                    )
-                                }
                                 val pathOnly = source.url.substringBefore('?').substringBefore('#').trimEnd('/')
                                 val wantsStrictLive = pathOnly.endsWith("/live", ignoreCase = true) ||
                                     pathOnly.endsWith("/streams", ignoreCase = true)
+                                val startOnMobile = !source.url.contains("://m.youtube.com/", ignoreCase = true) &&
+                                    mobileCandidate != source.url
                                 YouTubeStreamResolver.buildChannelFallbackUrls(source.url)
                                     .filterNot { wantsStrictLive && it.substringBefore('?').trimEnd('/').endsWith("/videos", ignoreCase = true) }
                                     .distinct()
@@ -641,15 +639,25 @@ class DualEngineManager(
                                             YouTubeFallbackStage.MobileWatch(fbMobile, source)
                                         )
                                     }
+                                if (startOnMobile) {
+                                    pendingYoutubeFallbackQueue.addLast(
+                                        YouTubeFallbackStage.DesktopWatch(source.url, source)
+                                    )
+                                }
                                 val ignored = blacklistedSniffUrlsByPage[source.url]?.toSet().orEmpty()
-                                val uaMode = if (source.url.contains("://m.youtube.com/", ignoreCase = true)) {
+                                val initialSource = if (startOnMobile) {
+                                    source.copy(url = mobileCandidate, referer = "")
+                                } else {
+                                    source
+                                }
+                                val uaMode = if (initialSource.url.contains("://m.youtube.com/", ignoreCase = true)) {
                                     WebViewController.UserAgentMode.MOBILE
                                 } else {
                                     WebViewController.UserAgentMode.DESKTOP
                                 }
                                 webController.load(
                                     sessionId = sessionId,
-                                    source = source,
+                                    source = initialSource,
                                     enableStreamSniffing = false,
                                     ignoredUrls = ignored,
                                     preferredUaMode = uaMode
@@ -685,21 +693,21 @@ class DualEngineManager(
         resolved: YouTubeStreamResolver.ResolvedYouTube
     ) {
         // 4 genuinely distinct WebView fallback strategies when native InnerTube stream isn't available:
-        // 1) Privacy-enhanced youtube-nocookie.com/embed (ad-light, avoids cookie/login walls, detects Error 150/101/153 fast)
-        // 2) Mobile m.youtube.com/watch with aligned real-device mobile UA (fast, works when embeds are disabled)
+        // 1) Mobile m.youtube.com/watch with aligned real-device mobile UA (proven on real devices when embeds are restricted)
+        // 2) Privacy-enhanced youtube-nocookie.com/embed (ad-light, detects Error 150/101/153 fast)
         // 3) First-party www.youtube.com/embed (preserves signed-in cookies)
         // 4) Desktop www.youtube.com/watch?v=...&app=desktop (last resort with aggressive ad-skip)
         pendingYoutubeSourceIndex = sourceIndex
         pendingYoutubeFallbackQueue.clear()
+        pendingYoutubeFallbackQueue.addLast(
+            YouTubeFallbackStage.MobileWatch(resolved.mobileWatchUrl, source)
+        )
         val noCookieEmbedHtml = YouTubeStreamResolver.buildEmbedHtmlWrapper(resolved.videoId, useNoCookie = true)
         if (noCookieEmbedHtml.isNotBlank()) {
             pendingYoutubeFallbackQueue.addLast(
                 YouTubeFallbackStage.EmbedHtml(resolved.videoId, noCookieEmbedHtml, source, useNoCookie = true)
             )
         }
-        pendingYoutubeFallbackQueue.addLast(
-            YouTubeFallbackStage.MobileWatch(resolved.mobileWatchUrl, source)
-        )
         val firstPartyEmbedHtml = YouTubeStreamResolver.buildEmbedHtmlWrapper(resolved.videoId, useNoCookie = false)
         if (firstPartyEmbedHtml.isNotBlank()) {
             pendingYoutubeFallbackQueue.addLast(
@@ -751,6 +759,16 @@ class DualEngineManager(
             } else {
                 headers["User-Agent"] = clientUa
             }
+            if (!resolved.fallbackProgressiveUrl.isNullOrBlank()) {
+                pendingYoutubeFallbackQueue.addFirst(
+                    YouTubeFallbackStage.NativeProgressive(
+                        streamUrl = resolved.fallbackProgressiveUrl,
+                        headers = headers,
+                        source = source,
+                        clientName = resolved.resolvedClientName
+                    )
+                )
+            }
             activeTakeoverWebSourceIndex = sourceIndex
             activeTakeoverWebUrl = source.url
             activeTakeoverSniffedUrl = resolved.adaptiveVideoUrl
@@ -791,10 +809,38 @@ class DualEngineManager(
     private fun startNextYouTubeFallbackStage(targetSessionId: Long, showNotice: Boolean): Boolean {
         val next = pendingYoutubeFallbackQueue.removeFirstOrNull() ?: return false
         currentSessionId = targetSessionId
-        currentEngineType = EngineType.WEB
         listener.onLoadingChanged(true)
         when (next) {
+            is YouTubeFallbackStage.NativeProgressive -> {
+                val activeCh = currentChannel
+                val sourceIdx = pendingYoutubeSourceIndex ?: currentSourceIndex
+                currentEngineType = EngineType.EXO
+                activeTakeoverWebSourceIndex = sourceIdx
+                activeTakeoverWebUrl = next.source.url
+                activeTakeoverSniffedUrl = next.streamUrl
+                activeTakeoverHeaders = next.headers
+                if (activeCh != null) {
+                    listener.onEngineChanged(activeCh, sourceIdx, EngineType.EXO)
+                }
+                if (showNotice) {
+                    val clientTag = next.clientName.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    listener.onOsdNotice("切换原生兼容流$clientTag")
+                }
+                exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+                exoController.play(
+                    sessionId = targetSessionId,
+                    source = StreamSource(
+                        url = next.streamUrl,
+                        engine = EngineType.EXO,
+                        userAgent = next.headers["User-Agent"].orEmpty(),
+                        referer = next.headers["Referer"].orEmpty(),
+                        label = next.source.label
+                    ),
+                    extraHeaders = next.headers
+                )
+            }
             is YouTubeFallbackStage.EmbedHtml -> {
+                currentEngineType = EngineType.WEB
                 val label = if (next.useNoCookie) "尝试无痕嵌入播放" else "尝试内嵌播放器播放"
                 if (showNotice) listener.onOsdNotice(label)
                 val embedUrl = if (next.useNoCookie) {
@@ -811,6 +857,7 @@ class DualEngineManager(
                 )
             }
             is YouTubeFallbackStage.MobileWatch -> {
+                currentEngineType = EngineType.WEB
                 if (showNotice) listener.onOsdNotice("切换移动版 YouTube 播放")
                 webController.load(
                     sessionId = targetSessionId,
@@ -821,6 +868,7 @@ class DualEngineManager(
                 )
             }
             is YouTubeFallbackStage.DesktopWatch -> {
+                currentEngineType = EngineType.WEB
                 if (showNotice) listener.onOsdNotice("切换 YouTube 桌面标准播放模式")
                 val desktopUrl = when {
                     next.watchUrl.contains("app=desktop", ignoreCase = true) -> next.watchUrl
@@ -986,14 +1034,21 @@ class DualEngineManager(
             if (YouTubeStreamResolver.isYouTubeUrl(failedWebUrl)) {
                 youtubeResolver.invalidateUrl(failedWebUrl)
             }
-            // Keep YouTube multi-stage fallback queue alive if native HLS stream failed
+            // Keep YouTube multi-stage fallback queue alive if native HLS/adaptive stream failed
             if (YouTubeStreamResolver.isYouTubeUrl(failedWebUrl) && pendingYoutubeFallbackQueue.isNotEmpty()) {
+                val nextIsNative = pendingYoutubeFallbackQueue.firstOrNull() is YouTubeFallbackStage.NativeProgressive
                 activeTakeoverWebSourceIndex = null
                 activeTakeoverWebUrl = null
                 activeTakeoverSniffedUrl = null
                 activeTakeoverHeaders = emptyMap()
-                silenceAndStopBothEngines(pauseWebEngine = false, clearWebBlank = false, preserveExoSurface = false)
-                listener.onEngineChanged(channel, fallbackWebIndex, EngineType.WEB)
+                silenceAndStopBothEngines(
+                    pauseWebEngine = nextIsNative,
+                    clearWebBlank = nextIsNative,
+                    preserveExoSurface = nextIsNative
+                )
+                if (!nextIsNative) {
+                    listener.onEngineChanged(channel, fallbackWebIndex, EngineType.WEB)
+                }
                 if (startNextYouTubeFallbackStage(sessionCounter.incrementAndGet(), showNotice = true)) {
                     return
                 }
@@ -1129,6 +1184,12 @@ class DualEngineManager(
     }
 
     private sealed class YouTubeFallbackStage {
+        data class NativeProgressive(
+            val streamUrl: String,
+            val headers: Map<String, String>,
+            val source: StreamSource,
+            val clientName: String = ""
+        ) : YouTubeFallbackStage()
         data class EmbedHtml(
             val videoId: String,
             val html: String,
