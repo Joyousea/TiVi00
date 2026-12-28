@@ -188,6 +188,7 @@ class ExoPlayerController(
             if (session == 0L) return
             cancelBufferingTimeout()
             cancelStallWatchdog()
+            cancelAudioOnlyWatchdog()
 
             // Classic live-TV kernel recovery: seek back to live edge when playlist window advances
             if (isBehindLiveWindowError(error) &&
@@ -818,7 +819,12 @@ class ExoPlayerController(
             }
         }
         audioOnlyWatchdogRunnable = runnable
-        mainHandler.postDelayed(runnable, AUDIO_ONLY_WATCHDOG_MS)
+        val delayMs = if (!activeCompanionAudioUrl.isNullOrBlank()) {
+            ADAPTIVE_AUDIO_ONLY_WATCHDOG_MS
+        } else {
+            AUDIO_ONLY_WATCHDOG_MS
+        }
+        mainHandler.postDelayed(runnable, delayMs)
     }
 
     private fun cancelAudioOnlyWatchdog() {
@@ -943,7 +949,8 @@ class ExoPlayerController(
         private const val STALL_MIN_PROGRESS_MS = 250L
         private const val STALL_RESEEK_TICKS = 2
         private const val STALL_FAILOVER_TICKS = 3
-        private const val AUDIO_ONLY_WATCHDOG_MS = 2_400L
+        private const val AUDIO_ONLY_WATCHDOG_MS = 5_500L
+        private const val ADAPTIVE_AUDIO_ONLY_WATCHDOG_MS = 7_500L
         private const val OKHTTP_MAX_REQUESTS = 48
         private const val OKHTTP_MAX_REQUESTS_PER_HOST = 16
         private const val MIN_LOADABLE_RETRY_COUNT = 2
@@ -1121,6 +1128,10 @@ class ExoPlayerController(
             streamUrl: String,
             initialHeaders: RequestHeaders
         ): List<RequestHeaders> {
+            // Expired/blocked googlevideo URLs never succeed with spoofed VLC UA or googlevideo Referer.
+            if (streamUrl.contains("googlevideo.com", ignoreCase = true)) {
+                return emptyList()
+            }
             val candidates = mutableListOf<RequestHeaders>()
             val origin = deriveOriginFromUrl(streamUrl).orEmpty()
             if (origin.isNotBlank()) {

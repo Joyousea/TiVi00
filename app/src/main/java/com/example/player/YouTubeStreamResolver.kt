@@ -154,6 +154,15 @@ class YouTubeStreamResolver(
         }
     }
 
+    /** Evicts a single cached resolution (e.g. after a dead/403 googlevideo URL fails playback). */
+    fun invalidateUrl(rawUrl: String) {
+        val original = rawUrl.trim()
+        if (original.isBlank()) return
+        val normalized = normalizeYouTubeUrl(original)
+        cache.remove(original)
+        cache.remove(normalized)
+    }
+
     /** Clears all cached resolutions and cooldowns (e.g. immediately after YouTube login). */
     fun invalidateCachesAndCooldown() {
         cache.clear()
@@ -460,12 +469,50 @@ class YouTubeStreamResolver(
         if (cachedVisitorData.isNotBlank() && now < visitorDataExpiresAtMs) {
             return cachedVisitorData
         }
+        fetchFreshVisitorData()?.let { return it }
         val watchHtml = fetchHtmlBounded(buildWatchUrl(videoId))
         if (!watchHtml.isNullOrBlank()) {
             harvestVisitorData(watchHtml)
         }
         return cachedVisitorData
     }
+
+    /**
+     * Fetches a fresh anonymous visitorData token from YouTube's lightweight ~200B visitor_id
+     * endpoint so cold-start InnerTube requests don't hit unnecessary LOGIN_REQUIRED walls.
+     */
+    private fun fetchFreshVisitorData(): String? = runCatching {
+        val payload = JSONObject().apply {
+            put(
+                "context",
+                JSONObject().put(
+                    "client",
+                    JSONObject().apply {
+                        put("clientName", "WEB")
+                        put("clientVersion", "2.20250312.01.00")
+                        put("hl", "zh-TW")
+                        put("gl", "TW")
+                    }
+                )
+            )
+        }.toString()
+        val request = Request.Builder()
+            .url(INNERTUBE_VISITOR_ID_ENDPOINT)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .header("User-Agent", ExoPlayerController.DEFAULT_BROWSER_UA)
+            .header("Accept", "application/json")
+            .header("X-YouTube-Client-Name", "1")
+            .header("X-YouTube-Client-Version", "2.20250312.01.00")
+            .build()
+        probeClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val text = response.body?.string().orEmpty()
+            extractVisitorDataFromVisitorIdResponse(text)?.also { vd ->
+                cachedVisitorData = vd
+                visitorDataExpiresAtMs = System.currentTimeMillis() + VISITOR_DATA_TTL_MS
+            }
+        }
+    }.getOrNull()
 
     private fun fetchOEmbedTitle(targetUrl: String): String? = runCatching {
         val encodedTarget = URLEncoder.encode(targetUrl, "UTF-8")
@@ -669,6 +716,7 @@ class YouTubeStreamResolver(
 
     private data class SingleClientResponse(
         val streamUrl: String? = null,
+        val fallbackMuxedUrl: String? = null,
         val adaptivePair: AdaptiveStreamPair? = null,
         val blocked: Boolean = false,
         val loginRequired: Boolean = false
@@ -683,11 +731,11 @@ class YouTubeStreamResolver(
         val cookie = readYouTubeCookie()
         val sapisid = extractSapisidFromCookie(cookie)
         val hasAuth = !sapisid.isNullOrBlank()
-        // Never block playback with a synchronous 2MB HTML fetch just for visitorData; reuse cached value only.
-        val visitorData = if (cachedVisitorData.isNotBlank() && now < visitorDataExpiresAtMs) {
-            cachedVisitorData
-        } else {
-            ""
+        // Reuse cached visitorData or fetch a lightweight (~200B, <1.6s) fresh token on cold start.
+        val visitorData = when {
+            cachedVisitorData.isNotBlank() && now < visitorDataExpiresAtMs -> cachedVisitorData
+            !hasAuth -> withTimeoutOrNull(VISITOR_ID_FETCH_TIMEOUT_MS) { fetchFreshVisitorData() }.orEmpty()
+            else -> ""
         }
 
         val activeClients = INNERTUBE_CLIENTS.filter { client ->
@@ -756,10 +804,16 @@ class YouTubeStreamResolver(
                         }
 
                         // Priority 2 (SmartTube breakthrough): adaptive H.264/VP9 video + AAC/Opus audio via MergingMediaSource
+                        // Probe BOTH video and companion audio concurrently so MergingMediaSource never gets a dead 403 audio URL.
                         if (winner == null && resp.adaptivePair != null && !preferLive) {
                             val pair = resp.adaptivePair
-                            when (probeStream(pair.videoUrl, streamHeaders, isHls = false)) {
-                                ProbeOutcome.VALID -> {
+                            val (videoOutcome, audioOutcome) = coroutineScope {
+                                val vJob = async(Dispatchers.IO) { probeStream(pair.videoUrl, streamHeaders, isHls = false) }
+                                val aJob = async(Dispatchers.IO) { probeStream(pair.audioUrl, streamHeaders, isHls = false) }
+                                vJob.await() to aJob.await()
+                            }
+                            when {
+                                videoOutcome == ProbeOutcome.VALID && audioOutcome == ProbeOutcome.VALID -> {
                                     clientCooldownUntilMs.remove(client.clientName)
                                     winner = InnerTubeAttemptResult(
                                         userAgent = client.userAgent,
@@ -769,6 +823,30 @@ class YouTubeStreamResolver(
                                         adaptiveVideoUrl = pair.videoUrl,
                                         adaptiveAudioUrl = pair.audioUrl,
                                         adaptiveVideoHeight = pair.videoHeight
+                                    )
+                                }
+                                videoOutcome == ProbeOutcome.INVALID || audioOutcome == ProbeOutcome.INVALID -> {
+                                    if (!hasAuth) {
+                                        clientCooldownUntilMs[client.clientName] =
+                                            System.currentTimeMillis() + CLIENT_COOLDOWN_MS
+                                    }
+                                }
+                                else -> Unit
+                            }
+                        }
+
+                        // Priority 3: retain working progressive MP4 (e.g. 360p itag=18) instead of discarding it
+                        // when neither HLS nor adaptive HD pair is playable.
+                        if (winner == null && !resp.fallbackMuxedUrl.isNullOrBlank()) {
+                            when (probeStream(resp.fallbackMuxedUrl, streamHeaders, isHls = false)) {
+                                ProbeOutcome.VALID -> {
+                                    clientCooldownUntilMs.remove(client.clientName)
+                                    winner = InnerTubeAttemptResult(
+                                        streamUrl = resp.fallbackMuxedUrl,
+                                        userAgent = client.userAgent,
+                                        streamHeaders = streamHeaders,
+                                        requiresLogin = false,
+                                        clientName = client.clientName
                                     )
                                 }
                                 ProbeOutcome.INVALID -> {
@@ -782,7 +860,7 @@ class YouTubeStreamResolver(
                         }
 
                         if (winner == null && resp.streamUrl.isNullOrBlank() && resp.adaptivePair == null &&
-                            resp.blocked && !hasAuth
+                            resp.fallbackMuxedUrl.isNullOrBlank() && resp.blocked && !hasAuth
                         ) {
                             clientCooldownUntilMs[client.clientName] =
                                 System.currentTimeMillis() + CLIENT_COOLDOWN_MS
@@ -947,6 +1025,7 @@ class YouTubeStreamResolver(
             } else {
                 null
             }
+            val fallbackMuxedUrl = if (stream.isNullOrBlank()) candidateStream else null
             val adaptivePair = if (!preferLive && stream.isNullOrBlank()) {
                 extractAdaptivePairFromInnerTubeJson(text, maxHeight)
             } else {
@@ -961,8 +1040,9 @@ class YouTubeStreamResolver(
             val blocked = loginRequired || status.equals("ERROR", ignoreCase = true)
             SingleClientResponse(
                 streamUrl = stream,
+                fallbackMuxedUrl = fallbackMuxedUrl,
                 adaptivePair = adaptivePair,
-                blocked = stream.isNullOrBlank() && adaptivePair == null && blocked,
+                blocked = stream.isNullOrBlank() && adaptivePair == null && fallbackMuxedUrl.isNullOrBlank() && blocked,
                 loginRequired = loginRequired
             )
         }
@@ -982,6 +1062,8 @@ class YouTubeStreamResolver(
     companion object {
         private const val INNERTUBE_PLAYER_ENDPOINT =
             "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
+        private const val INNERTUBE_VISITOR_ID_ENDPOINT =
+            "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false"
         private const val MAX_HTML_BYTES = 3L * 1024L * 1024L
         private const val MIN_PARTIAL_HTML_BYTES = 8L * 1024L
         private const val MAX_RSS_BYTES = 512L * 1024L
@@ -990,7 +1072,8 @@ class YouTubeStreamResolver(
         private const val CACHE_PLAYLIST_TTL_MS = 10L * 60L * 1000L
         private const val CACHE_LOGIN_REQUIRED_TTL_MS = 90L * 1000L
         private const val CLIENT_COOLDOWN_MS = 2L * 60L * 1000L
-        private const val INNERTUBE_TOTAL_BUDGET_MS = 3_400L
+        private const val INNERTUBE_TOTAL_BUDGET_MS = 6_500L
+        private const val VISITOR_ID_FETCH_TIMEOUT_MS = 1_600L
         private const val VISITOR_DATA_TTL_MS = 20L * 60L * 1000L
         private const val MAX_TITLE_LEN = 60
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -999,8 +1082,8 @@ class YouTubeStreamResolver(
             OkHttpClient.Builder()
                 .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
                 .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-                .connectTimeout(1800, TimeUnit.MILLISECONDS)
-                .readTimeout(2200, TimeUnit.MILLISECONDS)
+                .connectTimeout(2200, TimeUnit.MILLISECONDS)
+                .readTimeout(2800, TimeUnit.MILLISECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .build()
@@ -1226,6 +1309,17 @@ class YouTubeStreamResolver(
             return VISITOR_DATA_REGEX.find(html)?.groupValues?.getOrNull(1)
                 ?.trim()
                 ?.takeIf { it.length >= 16 }
+        }
+
+        fun extractVisitorDataFromVisitorIdResponse(jsonText: String): String? {
+            if (jsonText.isBlank()) return null
+            return runCatching {
+                JSONObject(jsonText)
+                    .optJSONObject("responseContext")
+                    ?.optString("visitorData")
+                    ?.trim()
+                    ?.takeIf { it.length >= 16 }
+            }.getOrNull()
         }
 
         fun extractSapisidFromCookie(cookieHeader: String): String? {

@@ -1052,4 +1052,47 @@ class DualEngineAndMacroTest {
         }
         assertEquals(3, verified)
     }
+
+    @Test
+    fun `YouTube deep playback fixes parse visitor_id, skip dead googlevideo retries, and guard hidden ad overlays`() {
+        val yt = com.example.player.YouTubeStreamResolver
+        val validVisitorJson = """{"responseContext":{"visitorData":"CgtfM2V0c3l4a19yZyi34K28BjIKCgJVUxIEGgAgFw%3D%3D"}}"""
+        assertEquals(
+            "CgtfM2V0c3l4a19yZyi34K28BjIKCgJVUxIEGgAgFw%3D%3D",
+            yt.extractVisitorDataFromVisitorIdResponse(validVisitorJson)
+        )
+        org.junit.Assert.assertNull(yt.extractVisitorDataFromVisitorIdResponse("""{"responseContext":{"visitorData":"short"}}"""))
+        org.junit.Assert.assertNull(yt.extractVisitorDataFromVisitorIdResponse("not-json"))
+
+        val ytUrl = "https://rr3---sn-abc123.googlevideo.com/videoplayback?expire=12345"
+        val initHeaders = ExoPlayerController.Companion.RequestHeaders(
+            userAgent = ExoPlayerController.DEFAULT_BROWSER_UA,
+            referer = "",
+            origin = ""
+        )
+        assertTrue(ExoPlayerController.buildForbiddenRetryCandidates(ytUrl, initHeaders).isEmpty())
+        assertTrue(
+            ExoPlayerController.buildForbiddenRetryCandidates("https://live.example.com/stream.m3u8", initHeaders).isNotEmpty()
+        )
+
+        val resolver = com.example.player.YouTubeStreamResolver()
+        resolver.invalidateUrl("")
+        resolver.invalidateUrl("https://youtu.be/gCNeDWCI0vo")
+        org.junit.Assert.assertNull(resolver.getCached("https://www.youtube.com/watch?v=gCNeDWCI0vo"))
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val raw = context.assets.open("default_scripts.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val arr = org.json.JSONArray(raw)
+        var overlayChecked = 0
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val id = obj.optString("id")
+            if (id in setOf("builtin_youtube_live_embed", "builtin_youtube_nocookie_live_embed", "builtin_youtu_be_live_embed")) {
+                overlayChecked++
+                val js = obj.getString("jsCode")
+                assertTrue(id, js.contains("if (isMounted(ovs[oi])) return true;"))
+            }
+        }
+        assertEquals(3, overlayChecked)
+    }
 }
