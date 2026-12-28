@@ -1616,6 +1616,10 @@ class MainActivity : AppCompatActivity() {
             performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
             showYouTubeQualityPickerDialog()
         }
+        binding.btnManageNewPipeUpdate.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            showNewPipeUpgradeDialog()
+        }
         binding.btnManagePlaylist.setOnClickListener {
             performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
             closeManageDialog()
@@ -3386,13 +3390,18 @@ class MainActivity : AppCompatActivity() {
             if (isMuted) R.drawable.bg_liquid_glass_primary else R.drawable.bg_liquid_glass_tile
         )
         val ytQShort = dualEngine.getShortYouTubeQualityLabel()
-        binding.btnManageYtQuality.text = "YT 画质：$ytQShort"
+        binding.btnManageYtQuality.text = "YT：$ytQShort"
+        val npUpdate = com.example.player.NewPipeYouTubeExtractor.lastUpdateCheckResult
+        binding.btnManageNewPipeUpdate.text = if (npUpdate?.hasExtractorUpdate == true) "NP 可升级" else "NewPipe 升级"
+        binding.btnManageNewPipeUpdate.setBackgroundResource(
+            if (npUpdate?.hasExtractorUpdate == true) R.drawable.bg_liquid_glass_primary else R.drawable.bg_liquid_glass_tile
+        )
         binding.btnQuickYtQuality.text = dualEngine.getEffectiveYouTubeQuality().shortLabel
         val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex)
         val hasPlaylist = resolvePlaylistUrlForChannel(ch) != null
         binding.btnManagePlaylist.isEnabled = hasPlaylist
         binding.btnManagePlaylist.alpha = if (hasPlaylist) 1f else 0.45f
-        binding.btnManagePlaylist.text = if (hasPlaylist) "YT 选集" else "YT 选集（无）"
+        binding.btnManagePlaylist.text = if (hasPlaylist) "YT 选集" else "选集(无)"
         updateQuickYouTubeButtons(ch)
         updateManageDvrUi()
         updateManageTelemetryUi()
@@ -3434,6 +3443,114 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+    private fun showNewPipeUpgradeDialog() {
+        val checkingMsg = buildString {
+            appendLine("内置核心组件：")
+            appendLine("• NewPipe 基准版本：v${com.example.player.NewPipeYouTubeExtractor.BUNDLED_NEWPIPE_APP_VERSION}")
+            appendLine("• NewPipeExtractor：v${com.example.player.NewPipeYouTubeExtractor.BUNDLED_EXTRACTOR_VERSION}")
+            appendLine("• 配套组件：Rhino JS 解混淆 / Protobuf / Jsoup / NanoJSON / YouTube IFrame Core / Media3 DASH")
+            appendLine()
+            append("正在检测官方最新版本…")
+        }
+        val dialog = AppleDialog.Builder(this)
+            .setTitle("NewPipe 解析组件")
+            .setMessage(checkingMsg)
+            .setPositiveButton("刷新解析缓存") { _, _ ->
+                refreshNewPipeExtractorCore()
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+
+        lifecycleScope.launch {
+            val client = dualEngine.exoController.getSharedOkHttpClient()
+            val result = com.example.player.NewPipeYouTubeExtractor.checkForUpdates(client)
+            if (isFinishing || isDestroyed) return@launch
+            updateManagePlaybackUi()
+            val finalMsg = buildString {
+                appendLine("内置核心：")
+                appendLine("• NewPipe 基准：v${result.bundledAppVersion}")
+                appendLine("• Extractor 引擎：v${result.bundledExtractorVersion}")
+                appendLine()
+                if (!result.checkSucceeded) {
+                    append("暂无法连接 GitHub 检测更新，当前内置组件仍可正常使用。")
+                } else {
+                    val appLine = result.latestAppVersion?.let { ver ->
+                        val date = result.latestAppPublishedAt?.let { " ($it)" }.orEmpty()
+                        "• NewPipe 最新：v$ver$date"
+                    } ?: "• NewPipe 最新：获取失败"
+                    val extLine = result.latestExtractorVersion?.let { ver ->
+                        val date = result.latestExtractorPublishedAt?.let { " ($it)" }.orEmpty()
+                        "• Extractor 最新：v$ver$date"
+                    } ?: "• Extractor 最新：获取失败"
+                    appendLine("官方线上版本：")
+                    appendLine(appLine)
+                    appendLine(extLine)
+                    appendLine()
+                    if (result.hasExtractorUpdate) {
+                        append("检测到 Extractor 新版 v${result.latestExtractorVersion}（为遵守应用安全规范，不支持运行时动态下载替换可执行代码，可前往官方页查看更新说明）。")
+                    } else {
+                        append("当前内置 Extractor 已是最新稳定版本。")
+                    }
+                    result.latestExtractorNotes?.takeIf { it.isNotBlank() }?.let { notes ->
+                        appendLine()
+                        appendLine()
+                        appendLine("更新摘要：")
+                        append(notes.take(180))
+                        if (notes.length > 180) append("…")
+                    }
+                }
+            }
+            if (dialog.isShowing) {
+                dialog.dismiss()
+                val builder = AppleDialog.Builder(this@MainActivity)
+                    .setTitle(if (result.hasExtractorUpdate) "发现 NewPipe 组件新版" else "NewPipe 组件状态")
+                    .setMessage(finalMsg)
+                    .setPositiveButton("刷新解析缓存") { _, _ ->
+                        refreshNewPipeExtractorCore()
+                    }
+                    .setNegativeButton("关闭", null)
+                if (result.checkSucceeded) {
+                    val releaseUrl = if (result.hasExtractorUpdate) result.latestExtractorUrl else result.latestAppUrl
+                    builder.setNeutralButton("官方更新页") { _, _ ->
+                        runCatching {
+                            startActivity(
+                                android.content.Intent(
+                                    android.content.Intent.ACTION_VIEW,
+                                    Uri.parse(releaseUrl)
+                                )
+                            )
+                        }.onFailure {
+                            showToast("无法打开浏览器")
+                        }
+                    }
+                }
+                builder.show()
+            }
+        }
+    }
+
+    private fun refreshNewPipeExtractorCore() {
+        showToast("正在刷新 NewPipe 解析组件…")
+        dualEngine.youtubeResolver.invalidateCachesAndCooldown()
+        lifecycleScope.launch {
+            val client = dualEngine.exoController.getSharedOkHttpClient()
+            val reInitOk = withContext(Dispatchers.IO) {
+                com.example.player.NewPipeYouTubeExtractor.resetAndReinitialize(client)
+            }
+            val healthy = if (reInitOk) {
+                com.example.player.NewPipeYouTubeExtractor.runQuickHealthCheck(client)
+            } else {
+                false
+            }
+            if (isFinishing || isDestroyed) return@launch
+            if (reInitOk && healthy) {
+                showToast("NewPipe v${com.example.player.NewPipeYouTubeExtractor.BUNDLED_EXTRACTOR_VERSION} 已就绪，缓存已清空")
+            } else {
+                showToast("NewPipe 初始化异常，请稍后重试")
+            }
+        }
     }
 
     private fun openActiveYouTubePlaylistPicker() {

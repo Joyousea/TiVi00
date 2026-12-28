@@ -36,12 +36,54 @@ import java.util.concurrent.atomic.AtomicBoolean
  * play natively in ExoPlayer without falling back to fragile CSS-injected WebViews.
  */
 object NewPipeYouTubeExtractor {
+    const val BUNDLED_NEWPIPE_APP_VERSION = "0.29.3"
+    const val BUNDLED_EXTRACTOR_VERSION = "0.27.1"
+    const val NEWPIPE_RELEASES_URL = "https://github.com/TeamNewPipe/NewPipe/releases/latest"
+    const val EXTRACTOR_RELEASES_URL = "https://github.com/TeamNewPipe/NewPipeExtractor/releases/latest"
+
+    private const val NEWPIPE_RELEASE_API = "https://api.github.com/repos/TeamNewPipe/NewPipe/releases/latest"
+    private const val EXTRACTOR_RELEASE_API = "https://api.github.com/repos/TeamNewPipe/NewPipeExtractor/releases/latest"
     private const val EXTRACT_TIMEOUT_MS = 9_000L
     private const val PLAYLIST_TIMEOUT_MS = 10_000L
+    private const val UPDATE_CHECK_TIMEOUT_MS = 6_000L
     private const val DEFAULT_DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     private val initialized = AtomicBoolean(false)
+
+    @Volatile
+    var lastUpdateCheckResult: UpdateCheckResult? = null
+        private set
+
+    data class UpdateCheckResult(
+        val bundledAppVersion: String = BUNDLED_NEWPIPE_APP_VERSION,
+        val bundledExtractorVersion: String = BUNDLED_EXTRACTOR_VERSION,
+        val latestAppVersion: String? = null,
+        val latestAppPublishedAt: String? = null,
+        val latestAppUrl: String = NEWPIPE_RELEASES_URL,
+        val latestAppNotes: String? = null,
+        val latestExtractorVersion: String? = null,
+        val latestExtractorPublishedAt: String? = null,
+        val latestExtractorUrl: String = EXTRACTOR_RELEASES_URL,
+        val latestExtractorNotes: String? = null,
+        val checkSucceeded: Boolean = false
+    ) {
+        val hasAppUpdate: Boolean
+            get() = !latestAppVersion.isNullOrBlank() && compareSemVer(latestAppVersion, bundledAppVersion) > 0
+
+        val hasExtractorUpdate: Boolean
+            get() = !latestExtractorVersion.isNullOrBlank() && compareSemVer(latestExtractorVersion, bundledExtractorVersion) > 0
+
+        val hasAnyUpdate: Boolean
+            get() = hasExtractorUpdate || hasAppUpdate
+    }
+
+    private data class ReleaseMeta(
+        val version: String,
+        val publishedAt: String?,
+        val htmlUrl: String?,
+        val notes: String?
+    )
 
     data class ExtractedStreams(
         val hlsManifestUrl: String? = null,
@@ -86,6 +128,100 @@ object NewPipeYouTubeExtractor {
                 initialized.set(false)
             }
         }
+    }
+
+    /** Re-initializes the built-in NewPipeExtractor core cleanly after cache reset or network change. */
+    fun resetAndReinitialize(httpClient: OkHttpClient? = null): Boolean = runCatching {
+        initialized.set(false)
+        NewPipe.init(
+            OkHttpNewPipeDownloader(httpClient ?: sharedClient),
+            Localization("zh", "TW"),
+            ContentCountry("TW")
+        )
+        initialized.set(true)
+        true
+    }.getOrDefault(false)
+
+    /** Lightweight self-check verifying the bundled NewPipeExtractor YouTube service responds properly. */
+    suspend fun runQuickHealthCheck(httpClient: OkHttpClient? = null): Boolean = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(UPDATE_CHECK_TIMEOUT_MS) {
+            runCatching {
+                ensureInitialized(httpClient)
+                val yt = ServiceList.YouTube
+                yt.serviceInfo != null && yt.streamLHFactory != null
+            }.getOrDefault(false)
+        } ?: false
+    }
+
+    /**
+     * Checks TeamNewPipe official GitHub Releases for newer NewPipe / NewPipeExtractor versions.
+     * Note: Never downloads or dynamically loads external .jar/.dex/.apk executables (Play DCL compliant).
+     */
+    suspend fun checkForUpdates(httpClient: OkHttpClient? = null): UpdateCheckResult = withContext(Dispatchers.IO) {
+        val client = httpClient ?: sharedClient
+        val appMeta = withTimeoutOrNull(UPDATE_CHECK_TIMEOUT_MS) { fetchLatestReleaseMeta(client, NEWPIPE_RELEASE_API) }
+        val extMeta = withTimeoutOrNull(UPDATE_CHECK_TIMEOUT_MS) { fetchLatestReleaseMeta(client, EXTRACTOR_RELEASE_API) }
+        val result = UpdateCheckResult(
+            bundledAppVersion = BUNDLED_NEWPIPE_APP_VERSION,
+            bundledExtractorVersion = BUNDLED_EXTRACTOR_VERSION,
+            latestAppVersion = appMeta?.version,
+            latestAppPublishedAt = appMeta?.publishedAt,
+            latestAppUrl = appMeta?.htmlUrl?.takeIf { it.startsWith("https://") } ?: NEWPIPE_RELEASES_URL,
+            latestAppNotes = appMeta?.notes,
+            latestExtractorVersion = extMeta?.version,
+            latestExtractorPublishedAt = extMeta?.publishedAt,
+            latestExtractorUrl = extMeta?.htmlUrl?.takeIf { it.startsWith("https://") } ?: EXTRACTOR_RELEASES_URL,
+            latestExtractorNotes = extMeta?.notes,
+            checkSucceeded = appMeta != null || extMeta != null
+        )
+        if (result.checkSucceeded) {
+            lastUpdateCheckResult = result
+        }
+        result
+    }
+
+    private fun fetchLatestReleaseMeta(client: OkHttpClient, apiUrl: String): ReleaseMeta? = runCatching {
+        val req = okhttp3.Request.Builder()
+            .url(apiUrl)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "TiviAutoPro-NewPipeChecker/1.0")
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            val body = resp.body?.string().orEmpty()
+            if (body.isBlank()) return@use null
+            val json = org.json.JSONObject(body)
+            val tag = json.optString("tag_name").trim()
+            if (tag.isBlank()) return@use null
+            val cleanVer = tag.removePrefix("v").removePrefix("V").trim()
+            val pubDate = json.optString("published_at").takeIf { it.length >= 10 }?.take(10)
+            val htmlUrl = json.optString("html_url").takeIf { it.startsWith("https://") }
+            val notes = json.optString("body").trim().takeIf { it.isNotBlank() }?.take(360)
+            ReleaseMeta(
+                version = cleanVer,
+                publishedAt = pubDate,
+                htmlUrl = htmlUrl,
+                notes = notes
+            )
+        }
+    }.getOrNull()
+
+    /** Compares two semantic version strings (e.g. "v0.27.2" vs "0.27.1"). Returns >0 if a > b. */
+    fun compareSemVer(a: String, b: String): Int {
+        fun parseParts(raw: String): List<Int> {
+            val core = raw.trim().removePrefix("v").removePrefix("V").substringBefore('-').substringBefore('+')
+            return core.split('.').mapNotNull { it.trim().toIntOrNull() }
+        }
+        val pa = parseParts(a)
+        val pb = parseParts(b)
+        val maxLen = maxOf(pa.size, pb.size)
+        for (i in 0 until maxLen) {
+            val va = pa.getOrElse(i) { 0 }
+            val vb = pb.getOrElse(i) { 0 }
+            if (va != vb) return va.compareTo(vb)
+        }
+        return 0
     }
 
     suspend fun extractStreams(

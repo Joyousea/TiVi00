@@ -1253,5 +1253,23 @@ class DualEngineAndMacroTest {
                 "https://manifest.googlevideo.com/api/manifest/dash/expire/123"
             )
         )
+
+        assertEquals("0.29.3", com.example.player.NewPipeYouTubeExtractor.BUNDLED_NEWPIPE_APP_VERSION)
+        assertEquals("0.27.1", com.example.player.NewPipeYouTubeExtractor.BUNDLED_EXTRACTOR_VERSION)
+        assertTrue(com.example.player.NewPipeYouTubeExtractor.compareSemVer("v0.27.2", "0.27.1") > 0)
+        assertEquals(0, com.example.player.NewPipeYouTubeExtractor.compareSemVer("v0.27.1", "0.27.1"))
+        assertTrue(com.example.player.NewPipeYouTubeExtractor.compareSemVer("0.26.5", "0.27.1") < 0)
+        assertTrue(
+            com.example.player.NewPipeYouTubeExtractor.UpdateCheckResult(
+                latestExtractorVersion = "0.27.2",
+                checkSucceeded = true
+            ).hasExtractorUpdate
+        )
+        assertFalse(
+            com.example.player.NewPipeYouTubeExtractor.UpdateCheckResult(
+                latestExtractorVersion = "0.27.1",
+                checkSucceeded = true
+            ).hasExtractorUpdate
+        )
     }
 }

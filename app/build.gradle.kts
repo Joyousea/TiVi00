@@ -55,8 +55,8 @@ android {
   }
   compileOptions {
     isCoreLibraryDesugaringEnabled = true
-    sourceCompatibility = JavaVersion.VERSION_11
-    targetCompatibility = JavaVersion.VERSION_11
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
   }
   buildFeatures {
     viewBinding = true
@@ -93,9 +93,9 @@ dependencies {
   implementation("androidx.media3:media3-datasource-okhttp:1.9.0")
   implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
 
-  // Official YouTube IFrame Player Core + SmartTube/NewPipe native extractor (signatureCipher + n-param deobfuscation)
+  // Official YouTube IFrame Player Core + NewPipeExtractor v0.27.1 (core of NewPipe v0.29.3)
   implementation("com.pierfrancescosoffritti.androidyoutubeplayer:core:13.1.0")
-  implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.5")
+  implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
 
   implementation("org.nanohttpd:nanohttpd:2.3.1")
   implementation("com.google.zxing:core:3.5.3")
