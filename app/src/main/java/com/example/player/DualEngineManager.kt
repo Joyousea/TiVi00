@@ -1531,10 +1531,34 @@ class DualEngineManager(
         internal fun findDirectHlsFallback(youtubeUrl: String): DirectHlsFallback? {
             val lower = youtubeUrl.lowercase()
             if (!YouTubeStreamResolver.isYouTubeUrl(youtubeUrl)) return null
-            return YOUTUBE_DIRECT_HLS_FALLBACKS.entries.firstOrNull { (handle, _) ->
+            YOUTUBE_DIRECT_HLS_FALLBACKS.entries.firstOrNull { (handle, _) ->
                 lower.contains(handle)
-            }?.value
+            }?.value?.let { return it }
+            val videoId = YouTubeStreamResolver.extractDirectVideoId(youtubeUrl) ?: return null
+            val handleKey = PINNED_VIDEO_ID_TO_HLS_HANDLE[videoId] ?: return null
+            return YOUTUBE_DIRECT_HLS_FALLBACKS[handleKey]
         }
+
+        private val PINNED_VIDEO_ID_TO_HLS_HANDLE: Map<String, String> = mapOf(
+            "gCNeDWCI0vo" to "@aljazeeraenglish",
+            "LuKwFajn37U" to "@dwnews",
+            "HvZt-nh9sGg" to "@france24_en",
+            "53SxFKpbKDE" to "@skynews",
+            "KQhNZQ_Uag8" to "@abcnews",
+            "NgpfFUWr7Z0" to "@nbcnews",
+            "IimtbuqYIE8" to "@nhkworldjapan",
+            "-PWMxjBgr0k" to "@channelnewsasia",
+            "pykpO5kQJ98" to "@euronews",
+            "2mCSYvcfhtc" to "@tvbsnews01",
+            "m_dhMSvUCIc" to "@tvbsnews01",
+            "9iRAqBMakXY" to "@ttv_news",
+            "EUngFYh2qME" to "@nickjr",
+            "JVJR4MabEeI" to "@pbskids",
+            "c7oV1a8R2MY" to "@pbskids",
+            "wRdG0h6Y6xo" to "@supersimplesongs",
+            "ZbcQoqn0ByQ" to "@peppapigofficial",
+            "KQDZohhDVJU" to "@peppapigofficial"
+        )
 
         private val YOUTUBE_DIRECT_HLS_FALLBACKS: Map<String, DirectHlsFallback> = mapOf(
             "@aljazeeraenglish" to DirectHlsFallback(

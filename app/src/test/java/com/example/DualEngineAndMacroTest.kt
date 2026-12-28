@@ -1214,6 +1214,8 @@ class DualEngineAndMacroTest {
 
         val extra = context.assets.open("extra_web_channels.txt").bufferedReader(Charsets.UTF_8).use { it.readText() }
         assertFalse(extra.contains("@TTVLIVE/live"))
+        assertFalse(extra.contains("QpAJGpK2OU0"))
+        assertTrue(extra.contains("https://www.nexttv.com.tw/"))
         assertTrue(extra.contains("https://www.youtube.com/watch?v=9iRAqBMakXY"))
         assertTrue(extra.contains("https://www.youtube.com/watch?v=baDV1O5EBP0"))
         assertTrue(extra.contains("https://www.youtube.com/watch?v=wM0g8EoUZ_E"))
@@ -1221,7 +1223,16 @@ class DualEngineAndMacroTest {
         assertTrue(extra.contains("https://www.youtube.com/watch?v=QB5BNdBFujE"))
         assertTrue(extra.contains("https://www.youtube.com/watch?v=GotlA1KKWoo"))
         assertTrue(extra.contains("https://www.youtube.com/watch?v=x6QB6zi3qhU"))
+        assertTrue(extra.contains("https://www.youtube.com/watch?v=8s6WrYhHPKA"))
+        assertTrue(extra.contains("https://www.youtube.com/watch?v=c7oV1a8R2MY"))
+        assertTrue(extra.contains("https://www.youtube.com/watch?v=KQDZohhDVJU"))
+        assertTrue(extra.contains("https://www.youtube.com/watch?v=djmGXGbfD6I"))
+        assertTrue(extra.contains("https://www.youtube.com/watch?v=Wcj6PTc0PjY"))
         assertTrue(extra.contains("https://news.tvb.com/tc/live"))
+        org.junit.Assert.assertNotNull(DualEngineManager.findDirectHlsFallback("https://www.youtube.com/watch?v=gCNeDWCI0vo"))
+        org.junit.Assert.assertNotNull(DualEngineManager.findDirectHlsFallback("https://www.youtube.com/watch?v=53SxFKpbKDE"))
+        org.junit.Assert.assertNotNull(DualEngineManager.findDirectHlsFallback("https://www.youtube.com/watch?v=9iRAqBMakXY"))
+        org.junit.Assert.assertNotNull(DualEngineManager.findDirectHlsFallback("https://www.youtube.com/watch?v=JVJR4MabEeI"))
 
         val s247 = com.example.player.YouTubeStreamResolver.scoreLiveCandidate("ABC News Live - 24/7")
         val sGeneric = com.example.player.YouTubeStreamResolver.scoreLiveCandidate("Breaking News Clip LIVE")
@@ -1255,21 +1266,30 @@ class DualEngineAndMacroTest {
         )
 
         assertEquals("0.29.3", com.example.player.NewPipeYouTubeExtractor.BUNDLED_NEWPIPE_APP_VERSION)
-        assertEquals("0.27.1", com.example.player.NewPipeYouTubeExtractor.BUNDLED_EXTRACTOR_VERSION)
-        assertTrue(com.example.player.NewPipeYouTubeExtractor.compareSemVer("v0.27.2", "0.27.1") > 0)
-        assertEquals(0, com.example.player.NewPipeYouTubeExtractor.compareSemVer("v0.27.1", "0.27.1"))
-        assertTrue(com.example.player.NewPipeYouTubeExtractor.compareSemVer("0.26.5", "0.27.1") < 0)
+        assertEquals("0.27.2", com.example.player.NewPipeYouTubeExtractor.BUNDLED_EXTRACTOR_VERSION)
+        assertTrue(com.example.player.NewPipeYouTubeExtractor.compareSemVer("v0.27.3", "0.27.2") > 0)
+        assertEquals(0, com.example.player.NewPipeYouTubeExtractor.compareSemVer("v0.27.2", "0.27.2"))
+        assertTrue(com.example.player.NewPipeYouTubeExtractor.compareSemVer("0.27.1", "0.27.2") < 0)
         assertTrue(
             com.example.player.NewPipeYouTubeExtractor.UpdateCheckResult(
-                latestExtractorVersion = "0.27.2",
+                latestExtractorVersion = "0.27.3",
                 checkSucceeded = true
             ).hasExtractorUpdate
         )
         assertFalse(
             com.example.player.NewPipeYouTubeExtractor.UpdateCheckResult(
-                latestExtractorVersion = "0.27.1",
+                latestExtractorVersion = "0.27.2",
                 checkSucceeded = true
             ).hasExtractorUpdate
         )
+        val persisted = com.example.player.NewPipeYouTubeExtractor.UpdateCheckResult(
+            latestAppVersion = "0.29.3",
+            latestExtractorVersion = "0.27.2",
+            checkSucceeded = true
+        )
+        com.example.player.NewPipeYouTubeExtractor.savePersistedConfig(context, persisted, syncedAtMs = 123456L)
+        com.example.player.NewPipeYouTubeExtractor.loadPersistedConfig(context)
+        assertEquals(123456L, com.example.player.NewPipeYouTubeExtractor.lastConfigSyncAtMs)
+        assertEquals("0.27.2", com.example.player.NewPipeYouTubeExtractor.lastUpdateCheckResult?.latestExtractorVersion)
     }
 }

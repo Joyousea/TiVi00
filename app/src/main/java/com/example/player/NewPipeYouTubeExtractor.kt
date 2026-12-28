@@ -37,9 +37,19 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object NewPipeYouTubeExtractor {
     const val BUNDLED_NEWPIPE_APP_VERSION = "0.29.3"
-    const val BUNDLED_EXTRACTOR_VERSION = "0.27.1"
+    const val BUNDLED_EXTRACTOR_VERSION = "0.27.2"
     const val NEWPIPE_RELEASES_URL = "https://github.com/TeamNewPipe/NewPipe/releases/latest"
     const val EXTRACTOR_RELEASES_URL = "https://github.com/TeamNewPipe/NewPipeExtractor/releases/latest"
+
+    private const val PREFS_NAME = "newpipe_engine_config"
+    private const val KEY_LATEST_APP_VER = "latest_app_ver"
+    private const val KEY_LATEST_APP_DATE = "latest_app_date"
+    private const val KEY_LATEST_APP_URL = "latest_app_url"
+    private const val KEY_LATEST_EXT_VER = "latest_ext_ver"
+    private const val KEY_LATEST_EXT_DATE = "latest_ext_date"
+    private const val KEY_LATEST_EXT_URL = "latest_ext_url"
+    private const val KEY_LATEST_EXT_NOTES = "latest_ext_notes"
+    private const val KEY_LAST_SYNC_AT_MS = "last_sync_at_ms"
 
     private const val NEWPIPE_RELEASE_API = "https://api.github.com/repos/TeamNewPipe/NewPipe/releases/latest"
     private const val EXTRACTOR_RELEASE_API = "https://api.github.com/repos/TeamNewPipe/NewPipeExtractor/releases/latest"
@@ -53,6 +63,10 @@ object NewPipeYouTubeExtractor {
 
     @Volatile
     var lastUpdateCheckResult: UpdateCheckResult? = null
+        private set
+
+    @Volatile
+    var lastConfigSyncAtMs: Long = 0L
         private set
 
     data class UpdateCheckResult(
@@ -153,11 +167,67 @@ object NewPipeYouTubeExtractor {
         } ?: false
     }
 
+    /** Loads persisted non-executable release metadata and sync timestamp on app startup. */
+    fun loadPersistedConfig(context: android.content.Context) {
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            lastConfigSyncAtMs = prefs.getLong(KEY_LAST_SYNC_AT_MS, 0L)
+            val extVer = prefs.getString(KEY_LATEST_EXT_VER, null)?.takeIf { it.isNotBlank() }
+            val appVer = prefs.getString(KEY_LATEST_APP_VER, null)?.takeIf { it.isNotBlank() }
+            if (extVer != null || appVer != null) {
+                lastUpdateCheckResult = UpdateCheckResult(
+                    bundledAppVersion = BUNDLED_NEWPIPE_APP_VERSION,
+                    bundledExtractorVersion = BUNDLED_EXTRACTOR_VERSION,
+                    latestAppVersion = appVer,
+                    latestAppPublishedAt = prefs.getString(KEY_LATEST_APP_DATE, null)?.takeIf { it.isNotBlank() },
+                    latestAppUrl = prefs.getString(KEY_LATEST_APP_URL, null)?.takeIf { it.startsWith("https://") }
+                        ?: NEWPIPE_RELEASES_URL,
+                    latestExtractorVersion = extVer,
+                    latestExtractorPublishedAt = prefs.getString(KEY_LATEST_EXT_DATE, null)?.takeIf { it.isNotBlank() },
+                    latestExtractorUrl = prefs.getString(KEY_LATEST_EXT_URL, null)?.takeIf { it.startsWith("https://") }
+                        ?: EXTRACTOR_RELEASES_URL,
+                    latestExtractorNotes = prefs.getString(KEY_LATEST_EXT_NOTES, null)?.takeIf { it.isNotBlank() },
+                    checkSucceeded = true
+                )
+            }
+        }
+    }
+
+    /** Persists plain release metadata (no executable code) across app restarts. */
+    fun savePersistedConfig(
+        context: android.content.Context,
+        result: UpdateCheckResult,
+        syncedAtMs: Long = System.currentTimeMillis()
+    ) {
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            prefs.edit().apply {
+                putLong(KEY_LAST_SYNC_AT_MS, syncedAtMs)
+                if (result.checkSucceeded) {
+                    putString(KEY_LATEST_APP_VER, result.latestAppVersion)
+                    putString(KEY_LATEST_APP_DATE, result.latestAppPublishedAt)
+                    putString(KEY_LATEST_APP_URL, result.latestAppUrl)
+                    putString(KEY_LATEST_EXT_VER, result.latestExtractorVersion)
+                    putString(KEY_LATEST_EXT_DATE, result.latestExtractorPublishedAt)
+                    putString(KEY_LATEST_EXT_URL, result.latestExtractorUrl)
+                    putString(KEY_LATEST_EXT_NOTES, result.latestExtractorNotes)
+                }
+            }.apply()
+            lastConfigSyncAtMs = syncedAtMs
+            if (result.checkSucceeded) {
+                lastUpdateCheckResult = result
+            }
+        }
+    }
+
     /**
      * Checks TeamNewPipe official GitHub Releases for newer NewPipe / NewPipeExtractor versions.
      * Note: Never downloads or dynamically loads external .jar/.dex/.apk executables (Play DCL compliant).
      */
-    suspend fun checkForUpdates(httpClient: OkHttpClient? = null): UpdateCheckResult = withContext(Dispatchers.IO) {
+    suspend fun checkForUpdates(
+        httpClient: OkHttpClient? = null,
+        context: android.content.Context? = null
+    ): UpdateCheckResult = withContext(Dispatchers.IO) {
         val client = httpClient ?: sharedClient
         val appMeta = withTimeoutOrNull(UPDATE_CHECK_TIMEOUT_MS) { fetchLatestReleaseMeta(client, NEWPIPE_RELEASE_API) }
         val extMeta = withTimeoutOrNull(UPDATE_CHECK_TIMEOUT_MS) { fetchLatestReleaseMeta(client, EXTRACTOR_RELEASE_API) }
@@ -176,6 +246,9 @@ object NewPipeYouTubeExtractor {
         )
         if (result.checkSucceeded) {
             lastUpdateCheckResult = result
+            if (context != null) {
+                savePersistedConfig(context, result)
+            }
         }
         result
     }

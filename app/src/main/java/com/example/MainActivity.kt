@@ -786,6 +786,7 @@ class MainActivity : AppCompatActivity() {
             youtubeResolver = youtubeMetaResolver,
             onEvent = { msg -> mainHandler.post { if (!isFinishing && !isDestroyed) showToast(msg) } }
         )
+        com.example.player.NewPipeYouTubeExtractor.loadPersistedConfig(applicationContext)
         currentDecoderLabel = dualEngine.getDecoderModeLabel()
         currentWebRenderLabel = dualEngine.getShortWebRenderModeLabel()
         updateManagePlaybackUi()
@@ -3447,9 +3448,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun showNewPipeUpgradeDialog() {
         val checkingMsg = buildString {
-            appendLine("内置核心组件：")
+            appendLine("离线内置核心组件：")
             appendLine("• NewPipe 基准版本：v${com.example.player.NewPipeYouTubeExtractor.BUNDLED_NEWPIPE_APP_VERSION}")
-            appendLine("• NewPipeExtractor：v${com.example.player.NewPipeYouTubeExtractor.BUNDLED_EXTRACTOR_VERSION}")
+            appendLine("• NewPipeExtractor：v${com.example.player.NewPipeYouTubeExtractor.BUNDLED_EXTRACTOR_VERSION}（离线内置）")
             appendLine("• 配套组件：Rhino JS 解混淆 / Protobuf / Jsoup / NanoJSON / YouTube IFrame Core / Media3 DASH")
             appendLine()
             append("正在检测官方最新版本…")
@@ -3457,7 +3458,7 @@ class MainActivity : AppCompatActivity() {
         val dialog = AppleDialog.Builder(this)
             .setTitle("NewPipe 解析组件")
             .setMessage(checkingMsg)
-            .setPositiveButton("刷新解析缓存") { _, _ ->
+            .setPositiveButton("一键刷新配置") { _, _ ->
                 refreshNewPipeExtractorCore()
             }
             .setNegativeButton("关闭", null)
@@ -3465,16 +3466,16 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             val client = dualEngine.exoController.getSharedOkHttpClient()
-            val result = com.example.player.NewPipeYouTubeExtractor.checkForUpdates(client)
+            val result = com.example.player.NewPipeYouTubeExtractor.checkForUpdates(client, applicationContext)
             if (isFinishing || isDestroyed) return@launch
             updateManagePlaybackUi()
             val finalMsg = buildString {
-                appendLine("内置核心：")
+                appendLine("离线内置核心：")
                 appendLine("• NewPipe 基准：v${result.bundledAppVersion}")
-                appendLine("• Extractor 引擎：v${result.bundledExtractorVersion}")
+                appendLine("• Extractor 引擎：v${result.bundledExtractorVersion}（离线内置）")
                 appendLine()
                 if (!result.checkSucceeded) {
-                    append("暂无法连接 GitHub 检测更新，当前内置组件仍可正常使用。")
+                    append("暂无法连接 GitHub 检测更新，当前离线内置组件仍可正常使用。")
                 } else {
                     val appLine = result.latestAppVersion?.let { ver ->
                         val date = result.latestAppPublishedAt?.let { " ($it)" }.orEmpty()
@@ -3489,9 +3490,9 @@ class MainActivity : AppCompatActivity() {
                     appendLine(extLine)
                     appendLine()
                     if (result.hasExtractorUpdate) {
-                        append("检测到 Extractor 新版 v${result.latestExtractorVersion}（为遵守应用安全规范，不支持运行时动态下载替换可执行代码，可前往官方页查看更新说明）。")
+                        append("检测到 Extractor 新版 v${result.latestExtractorVersion}。受 Google Play 安全规范限制，应用不支持运行时动态下载并替换可执行引擎代码；可一键刷新本地解析配置，或前往官方页查看新版并在新版本构建中升级。")
                     } else {
-                        append("当前内置 Extractor 已是最新稳定版本。")
+                        append("当前离线内置 Extractor 已是最新稳定版本。")
                     }
                     result.latestExtractorNotes?.takeIf { it.isNotBlank() }?.let { notes ->
                         appendLine()
@@ -3507,7 +3508,7 @@ class MainActivity : AppCompatActivity() {
                 val builder = AppleDialog.Builder(this@MainActivity)
                     .setTitle(if (result.hasExtractorUpdate) "发现 NewPipe 组件新版" else "NewPipe 组件状态")
                     .setMessage(finalMsg)
-                    .setPositiveButton("刷新解析缓存") { _, _ ->
+                    .setPositiveButton("一键刷新配置") { _, _ ->
                         refreshNewPipeExtractorCore()
                     }
                     .setNegativeButton("关闭", null)
@@ -3532,10 +3533,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshNewPipeExtractorCore() {
-        showToast("正在刷新 NewPipe 解析组件…")
+        showToast("正在同步并刷新 NewPipe 配置…")
         dualEngine.youtubeResolver.invalidateCachesAndCooldown()
         lifecycleScope.launch {
             val client = dualEngine.exoController.getSharedOkHttpClient()
+            val updateRes = com.example.player.NewPipeYouTubeExtractor.checkForUpdates(client, applicationContext)
             val reInitOk = withContext(Dispatchers.IO) {
                 com.example.player.NewPipeYouTubeExtractor.resetAndReinitialize(client)
             }
@@ -3544,9 +3546,13 @@ class MainActivity : AppCompatActivity() {
             } else {
                 false
             }
+            if (reInitOk) {
+                com.example.player.NewPipeYouTubeExtractor.savePersistedConfig(applicationContext, updateRes)
+            }
             if (isFinishing || isDestroyed) return@launch
+            updateManagePlaybackUi()
             if (reInitOk && healthy) {
-                showToast("NewPipe v${com.example.player.NewPipeYouTubeExtractor.BUNDLED_EXTRACTOR_VERSION} 已就绪，缓存已清空")
+                showToast("NewPipe v${com.example.player.NewPipeYouTubeExtractor.BUNDLED_EXTRACTOR_VERSION} 已就绪，配置已保存")
             } else {
                 showToast("NewPipe 初始化异常，请稍后重试")
             }

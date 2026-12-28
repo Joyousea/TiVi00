@@ -93,9 +93,9 @@ dependencies {
   implementation("androidx.media3:media3-datasource-okhttp:1.9.0")
   implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
 
-  // Official YouTube IFrame Player Core + NewPipeExtractor v0.27.1 (core of NewPipe v0.29.3)
+  // Official YouTube IFrame Player Core + NewPipeExtractor v0.27.2 (bundled offline in APK)
   implementation("com.pierfrancescosoffritti.androidyoutubeplayer:core:13.1.0")
-  implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
+  implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.2")
 
   implementation("org.nanohttpd:nanohttpd:2.3.1")
   implementation("com.google.zxing:core:3.5.3")

@@ -1199,7 +1199,8 @@ class Repository private constructor(private val appContext: Context) {
             "youtube.com/@ptslivestream/live",
             "youtube.com/@mlive-tw/live",
             "youtube.com/@TTVLIVE/live",
-            "youtube.com/watch?v=MZhMxKNtOnA"
+            "youtube.com/watch?v=MZhMxKNtOnA",
+            "youtube.com/watch?v=QpAJGpK2OU0"
         )
         private val RETIRED_EMPTY_KIDS_CHANNEL_NAMES = setOf(
             "梦工厂动画（直连）",
