@@ -117,10 +117,12 @@ class YouTubeStreamResolver(
         val adaptiveVideoUrl: String? = null,
         val adaptiveAudioUrl: String? = null,
         val adaptiveVideoHeight: Int = 0,
-        val fallbackProgressiveUrl: String? = null
+        val fallbackProgressiveUrl: String? = null,
+        val dashManifestUrl: String? = null
     ) {
         fun hasNativePlayableStream(): Boolean =
             !hlsManifestUrl.isNullOrBlank() ||
+                !dashManifestUrl.isNullOrBlank() ||
                 (!adaptiveVideoUrl.isNullOrBlank() && !adaptiveAudioUrl.isNullOrBlank()) ||
                 !fallbackProgressiveUrl.isNullOrBlank()
     }
@@ -275,26 +277,59 @@ class YouTubeStreamResolver(
         } else {
             tryFetchInnerTubeStream(parsed.videoId, parsed.isLive, effectiveMaxHeight)
         }
-        val result = ResolvedYouTube(
-            videoId = parsed.videoId,
-            hlsManifestUrl = inner.streamUrl,
-            embedUrl = buildEmbedUrl(parsed.videoId),
-            watchUrl = buildWatchUrl(parsed.videoId),
-            isLive = parsed.isLive,
-            hlsUserAgent = inner.userAgent,
-            mobileWatchUrl = buildMobileWatchUrl(parsed.videoId),
-            hlsExtraHeaders = inner.streamHeaders,
-            requiresLogin = inner.requiresLogin,
-            resolvedClientName = inner.clientName,
-            adaptiveVideoUrl = inner.adaptiveVideoUrl,
-            adaptiveAudioUrl = inner.adaptiveAudioUrl,
-            adaptiveVideoHeight = inner.adaptiveVideoHeight,
-            fallbackProgressiveUrl = inner.fallbackProgressiveUrl
-        )
+        val innerHasNative = !inner.streamUrl.isNullOrBlank() ||
+            (!inner.adaptiveVideoUrl.isNullOrBlank() && !inner.adaptiveAudioUrl.isNullOrBlank()) ||
+            !inner.fallbackProgressiveUrl.isNullOrBlank()
+        val newPipe = if (!skipInnerTube && !innerHasNative) {
+            NewPipeYouTubeExtractor.extractStreams(
+                videoUrl = buildWatchUrl(parsed.videoId),
+                maxHeight = effectiveMaxHeight,
+                preferLive = parsed.isLive,
+                httpClient = httpClient
+            )?.takeIf { it.hasPlayableStream() }
+        } else {
+            null
+        }
+        val result = if (newPipe != null) {
+            ResolvedYouTube(
+                videoId = parsed.videoId,
+                hlsManifestUrl = newPipe.hlsManifestUrl ?: newPipe.progressiveUrl,
+                embedUrl = buildEmbedUrl(parsed.videoId),
+                watchUrl = buildWatchUrl(parsed.videoId),
+                isLive = parsed.isLive || newPipe.isLive,
+                hlsUserAgent = null,
+                mobileWatchUrl = buildMobileWatchUrl(parsed.videoId),
+                hlsExtraHeaders = emptyMap(),
+                requiresLogin = false,
+                resolvedClientName = newPipe.clientLabel,
+                adaptiveVideoUrl = newPipe.adaptiveVideoUrl,
+                adaptiveAudioUrl = newPipe.adaptiveAudioUrl,
+                adaptiveVideoHeight = newPipe.adaptiveVideoHeight,
+                fallbackProgressiveUrl = newPipe.fallbackProgressiveUrl,
+                dashManifestUrl = newPipe.dashManifestUrl
+            )
+        } else {
+            ResolvedYouTube(
+                videoId = parsed.videoId,
+                hlsManifestUrl = inner.streamUrl,
+                embedUrl = buildEmbedUrl(parsed.videoId),
+                watchUrl = buildWatchUrl(parsed.videoId),
+                isLive = parsed.isLive,
+                hlsUserAgent = inner.userAgent,
+                mobileWatchUrl = buildMobileWatchUrl(parsed.videoId),
+                hlsExtraHeaders = inner.streamHeaders,
+                requiresLogin = inner.requiresLogin,
+                resolvedClientName = inner.clientName,
+                adaptiveVideoUrl = inner.adaptiveVideoUrl,
+                adaptiveAudioUrl = inner.adaptiveAudioUrl,
+                adaptiveVideoHeight = inner.adaptiveVideoHeight,
+                fallbackProgressiveUrl = inner.fallbackProgressiveUrl
+            )
+        }
         val hasNative = result.hasNativePlayableStream()
         val ttl = when {
             hasNative -> CACHE_HLS_TTL_MS
-            inner.requiresLogin -> CACHE_LOGIN_REQUIRED_TTL_MS
+            result.requiresLogin -> CACHE_LOGIN_REQUIRED_TTL_MS
             else -> CACHE_EMPTY_STREAM_TTL_MS
         }
         cache[normalized] = CacheEntry(result, now + ttl, effectiveMaxHeight)
@@ -395,6 +430,17 @@ class YouTubeStreamResolver(
                         return@withContext info
                     }
             }
+            NewPipeYouTubeExtractor.extractVideoList(playlistUrl, maxItems, httpClient)
+                ?.takeIf { it.videos.isNotEmpty() }
+                ?.let { info ->
+                    storePlaylistCache(rawUrl, normalized, info)
+                    if (extractDirectVideoId(normalized) == null) {
+                        info.videos.firstOrNull()?.let { first ->
+                            storeParsedVideoHint(rawUrl, normalized, ParsedVideo(first.videoId, isLive = first.isLive, source = "newPipePlaylist"))
+                        }
+                    }
+                    return@withContext info
+                }
             return@withContext null
         }
 
@@ -450,6 +496,17 @@ class YouTubeStreamResolver(
                     }
             }
         }
+        NewPipeYouTubeExtractor.extractVideoList(normalized, maxItems, httpClient)
+            ?.takeIf { it.videos.isNotEmpty() }
+            ?.let { info ->
+                storePlaylistCache(rawUrl, normalized, info)
+                if (!wantsLive) {
+                    info.videos.firstOrNull()?.let { first ->
+                        storeParsedVideoHint(rawUrl, normalized, ParsedVideo(first.videoId, isLive = first.isLive, source = "newPipeChannel"))
+                    }
+                }
+                return@withContext info
+            }
         null
     }
 
@@ -811,10 +868,10 @@ class YouTubeStreamResolver(
 
                         // Priority 2 (SmartTube breakthrough): adaptive H.264/VP9 video + AAC/Opus audio via MergingMediaSource
                         // If adaptive height is <=360p and a muxed MP4 exists, prefer the single muxed MP4 directly.
-                        val preferAdaptive = resp.adaptivePair != null && !preferLive &&
-                            (resp.adaptivePair.videoHeight > 360 || resp.fallbackMuxedUrl.isNullOrBlank())
-                        if (winner == null && preferAdaptive) {
-                            val pair = resp.adaptivePair!!
+                        val pair = resp.adaptivePair
+                        val preferAdaptive = pair != null && !preferLive &&
+                            (pair.videoHeight > 360 || resp.fallbackMuxedUrl.isNullOrBlank())
+                        if (winner == null && preferAdaptive && pair != null) {
                             val (videoOutcome, audioOutcome) = coroutineScope {
                                 val vJob = async(Dispatchers.IO) { probeStream(pair.videoUrl, streamHeaders, isHls = false) }
                                 val aJob = async(Dispatchers.IO) { probeStream(pair.audioUrl, streamHeaders, isHls = false) }
@@ -2057,6 +2114,9 @@ class YouTubeStreamResolver(
             }
             if (LIVE_MONITOR_PENALTY_REGEX.containsMatchIn(title)) {
                 score -= 40
+            }
+            if (Regex("""(?:會員專屬|会员专属|會員限定|会员限定|members?\s*only)""", RegexOption.IGNORE_CASE).containsMatchIn(title)) {
+                score -= 100
             }
             val viewers = parseViewerCount(metaText)
             if (viewers > 0L) {

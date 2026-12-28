@@ -1205,17 +1205,53 @@ class DualEngineAndMacroTest {
         assertFalse(tvauto.contains("C6gYqSHLRw4"))
         assertFalse(tvauto.contains("@ptslivestream/live"))
         assertFalse(tvauto.contains("@mlive-tw/live"))
-        assertTrue(tvauto.indexOf("https://www.youtube.com/@TVBSNEWS01/live") < tvauto.indexOf("https://news.tvbs.com.tw/live/news4k"))
-        assertTrue(tvauto.indexOf("https://www.youtube.com/@FTV_News/live") < tvauto.indexOf("https://www.ftvnews.com.tw/live/live-video/1/live.html"))
-        assertTrue(tvauto.contains("https://www.youtube.com/@PNNPTS/live"))
+        assertFalse(tvauto.contains("MZhMxKNtOnA"))
+        assertTrue(tvauto.indexOf("https://www.youtube.com/watch?v=2mCSYvcfhtc") < tvauto.indexOf("https://news.tvbs.com.tw/live/news4k"))
+        assertTrue(tvauto.indexOf("https://www.youtube.com/watch?v=ylYJSBUgaMA") < tvauto.indexOf("https://www.ftvnews.com.tw/live/live-video/1/live.html"))
+        assertTrue(tvauto.contains("https://www.youtube.com/watch?v=vr3XyVCR4T0"))
+        assertTrue(tvauto.contains("https://www.youtube.com/@PNNPTS/streams"))
         assertTrue(tvauto.contains("https://www.youtube.com/watch?v=hg4nYb3jE9A"))
 
         val extra = context.assets.open("extra_web_channels.txt").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        assertFalse(extra.contains("@TTVLIVE/live"))
+        assertTrue(extra.contains("https://www.youtube.com/watch?v=9iRAqBMakXY"))
+        assertTrue(extra.contains("https://www.youtube.com/watch?v=baDV1O5EBP0"))
+        assertTrue(extra.contains("https://www.youtube.com/watch?v=wM0g8EoUZ_E"))
+        assertTrue(extra.contains("https://www.youtube.com/watch?v=-NabWfv-VdA"))
+        assertTrue(extra.contains("https://www.youtube.com/watch?v=QB5BNdBFujE"))
+        assertTrue(extra.contains("https://www.youtube.com/watch?v=GotlA1KKWoo"))
+        assertTrue(extra.contains("https://www.youtube.com/watch?v=x6QB6zi3qhU"))
         assertTrue(extra.contains("https://news.tvb.com/tc/live"))
 
         val s247 = com.example.player.YouTubeStreamResolver.scoreLiveCandidate("ABC News Live - 24/7")
         val sGeneric = com.example.player.YouTubeStreamResolver.scoreLiveCandidate("Breaking News Clip LIVE")
         assertTrue("24/7 stream ($s247) should outrank generic live ($sGeneric)", s247 > sGeneric)
+
+        val sMembers = com.example.player.YouTubeStreamResolver.scoreLiveCandidate("【會員專屬】24H 直播")
+        assertTrue("Members-only live ($sMembers) should be heavily penalized", sMembers < sGeneric)
+
+        val dashResolved = com.example.player.YouTubeStreamResolver.ResolvedYouTube(
+            videoId = "dQw4w9WgXcQ",
+            hlsManifestUrl = null,
+            embedUrl = "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+            watchUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            isLive = false,
+            dashManifestUrl = "https://manifest.googlevideo.com/api/manifest/dash/id/test"
+        )
+        assertTrue(dashResolved.hasNativePlayableStream())
+
+        val npEmpty = com.example.player.NewPipeYouTubeExtractor.ExtractedStreams()
+        assertFalse(npEmpty.hasPlayableStream())
+        val npDash = com.example.player.NewPipeYouTubeExtractor.ExtractedStreams(
+            dashManifestUrl = "https://manifest.googlevideo.com/api/manifest/dash/id/test"
+        )
+        assertTrue(npDash.hasPlayableStream())
+
+        assertEquals(
+            androidx.media3.common.MimeTypes.APPLICATION_MPD,
+            com.example.player.ExoPlayerController.resolvePreferredMimeType(
+                "https://manifest.googlevideo.com/api/manifest/dash/expire/123"
+            )
+        )
     }
 }
-

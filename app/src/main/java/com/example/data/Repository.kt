@@ -919,7 +919,8 @@ class Repository private constructor(private val appContext: Context) {
                     curFirst.contains("mnews.tw/live") ||
                     curFirst.equals("https://www.mnews.tw/", ignoreCase = true) ||
                     curFirst.equals("https://ctinews.com/live", ignoreCase = true) ||
-                    (preferredUrl.contains("youtube.com/@") && curFirst.contains("youtube.com/watch?v=") && !curFirst.contains("wM0g8EoUZ_E")) ||
+                    (preferredUrl.contains("youtube.com/watch?v=") && curFirst.contains("youtube.com/@")) ||
+                    (preferredUrl.contains("youtube.com/@") && preferredUrl.endsWith("/streams") && curFirst.contains("youtube.com/@") && curFirst.endsWith("/live")) ||
                     (preferredUrl.contains("rthk.hk/tv/dtt") && curFirst.equals("https://www.rthk.hk/tv", ignoreCase = true))
                 )
                 if (shouldPromote) {
@@ -1196,7 +1197,9 @@ class Repository private constructor(private val appContext: Context) {
             "news.ebc.net.tw/live",
             "youtube.com/watch?v=C6gYqSHLRw4",
             "youtube.com/@ptslivestream/live",
-            "youtube.com/@mlive-tw/live"
+            "youtube.com/@mlive-tw/live",
+            "youtube.com/@TTVLIVE/live",
+            "youtube.com/watch?v=MZhMxKNtOnA"
         )
         private val RETIRED_EMPTY_KIDS_CHANNEL_NAMES = setOf(
             "梦工厂动画（直连）",

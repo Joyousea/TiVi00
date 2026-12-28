@@ -54,6 +54,7 @@ android {
     }
   }
   compileOptions {
+    isCoreLibraryDesugaringEnabled = true
     sourceCompatibility = JavaVersion.VERSION_11
     targetCompatibility = JavaVersion.VERSION_11
   }
@@ -83,11 +84,18 @@ dependencies {
   implementation("androidx.recyclerview:recyclerview:1.3.2")
   implementation("androidx.cardview:cardview:1.0.0")
 
+  coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.4")
+
   implementation("androidx.media3:media3-exoplayer:1.9.0")
   implementation("androidx.media3:media3-exoplayer-hls:1.9.0")
+  implementation("androidx.media3:media3-exoplayer-dash:1.9.0")
   implementation("androidx.media3:media3-ui:1.9.0")
   implementation("androidx.media3:media3-datasource-okhttp:1.9.0")
   implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
+
+  // Official YouTube IFrame Player Core + SmartTube/NewPipe native extractor (signatureCipher + n-param deobfuscation)
+  implementation("com.pierfrancescosoffritti.androidyoutubeplayer:core:13.1.0")
+  implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.5")
 
   implementation("org.nanohttpd:nanohttpd:2.3.1")
   implementation("com.google.zxing:core:3.5.3")

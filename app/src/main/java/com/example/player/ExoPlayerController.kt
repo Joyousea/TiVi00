@@ -24,6 +24,7 @@ import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -536,14 +537,16 @@ class ExoPlayerController(
 
         val mediaItem = mediaItemBuilder.build()
         val errorPolicy = FastFailLiveLoadErrorHandlingPolicy(MIN_LOADABLE_RETRY_COUNT)
-        val primarySource = if (mimeType == MimeTypes.APPLICATION_M3U8) {
-            HlsMediaSource.Factory(dataSourceFactory)
+        val primarySource = when (mimeType) {
+            MimeTypes.APPLICATION_M3U8 -> HlsMediaSource.Factory(dataSourceFactory)
                 .setAllowChunklessPreparation(true)
                 .setTimestampAdjusterInitializationTimeoutMs(HLS_TIMESTAMP_ADJUSTER_TIMEOUT_MS)
                 .setLoadErrorHandlingPolicy(errorPolicy)
                 .createMediaSource(mediaItem)
-        } else {
-            DefaultMediaSourceFactory(appContext)
+            MimeTypes.APPLICATION_MPD -> DashMediaSource.Factory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(errorPolicy)
+                .createMediaSource(mediaItem)
+            else -> DefaultMediaSourceFactory(appContext)
                 .setDataSourceFactory(dataSourceFactory)
                 .setLoadErrorHandlingPolicy(errorPolicy)
                 .createMediaSource(mediaItem)
@@ -1208,7 +1211,10 @@ class ExoPlayerController(
                 return null
             }
 
-            if (path.endsWith(".mpd")) {
+            if (path.endsWith(".mpd") ||
+                (lowerFull.contains("manifest.googlevideo.com") && path.contains("/dash/")) ||
+                lowerFull.contains("mime=application%2fdash")
+            ) {
                 return MimeTypes.APPLICATION_MPD
             }
 

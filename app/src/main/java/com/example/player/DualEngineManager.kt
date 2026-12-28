@@ -14,6 +14,7 @@ import com.example.data.Repository
 import com.example.model.Channel
 import com.example.model.EngineType
 import com.example.model.StreamSource
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,7 +31,8 @@ class DualEngineManager(
     playerView: PlayerView,
     webView: WebView,
     private val repository: Repository,
-    private val listener: Listener
+    private val listener: Listener,
+    youtubePlayerView: YouTubePlayerView? = null
 ) {
     interface Listener {
         fun onEngineChanged(channel: Channel, sourceIndex: Int, engineType: EngineType)
@@ -90,6 +92,7 @@ class DualEngineManager(
     private var pendingYoutubeSourceIndex: Int? = null
     private var pendingYoutubeKnownIsLiveHint: Boolean? = null
     private var lastYoutubeRestrictedReason: Boolean = false
+    @Volatile private var isYoutubeCoreActive: Boolean = false
     private var lastSwitchRequestIndex: Int = -1
     private var lastSwitchRequestTimeMs: Long = 0L
     private val sniffedStreamCache = ConcurrentHashMap<String, CachedSniffedStream>()
@@ -196,6 +199,26 @@ class DualEngineManager(
         val eff = getEffectiveYouTubeQuality()
         setYouTubeQuality(eff.ytQuality, isExplicit = youtubeQualityPref != YouTubeStreamResolver.YouTubeQualityPref.AUTO)
     }
+
+    private val youtubeCoreCallbacks = object : YouTubeCorePlayerController.Callbacks {
+        override fun onFirstFrameRendered(sessionId: Long) {
+            runOnMainImmediate { handleFirstFrameRendered(sessionId, ttffMs = 0L, rebufferCount = 0) }
+        }
+
+        override fun onStreamError(sessionId: Long, reason: String) {
+            runOnMainImmediate { handleSessionError(sessionId, reason) }
+        }
+
+        override fun onLoadingStateChanged(sessionId: Long, isLoading: Boolean) {
+            runOnMainImmediate {
+                if (sessionId != currentSessionId) return@runOnMainImmediate
+                listener.onLoadingChanged(isLoading)
+            }
+        }
+    }
+
+    private val youtubeCoreController: YouTubeCorePlayerController? =
+        youtubePlayerView?.let { YouTubeCorePlayerController(context, it, youtubeCoreCallbacks) }
 
     fun playChannel(channel: Channel, preferredSourceIndex: Int = 0) {
         runOnMainImmediate {
@@ -386,6 +409,7 @@ class DualEngineManager(
         scope.cancel()
         exoController.release()
         webController.destroy()
+        youtubeCoreController?.release()
     }
 
     fun getCurrentChannel(): Channel? = currentChannel?.deepCopy()
@@ -459,16 +483,33 @@ class DualEngineManager(
         val nextPaused = !userPaused
         userPaused = nextPaused
         runOnMainImmediate {
-            when (currentEngineType) {
-                EngineType.EXO, EngineType.AUTO -> {
+            when {
+                isYoutubeCoreActive && youtubeCoreController != null -> {
+                    if (nextPaused) youtubeCoreController.pause() else youtubeCoreController.resume()
+                }
+                currentEngineType == EngineType.EXO || currentEngineType == EngineType.AUTO -> {
                     if (nextPaused) exoController.pause() else exoController.resume()
                 }
-                EngineType.WEB -> {
+                else -> {
                     webController.setPaused(nextPaused)
                 }
             }
         }
         return nextPaused
+    }
+
+    fun onHostResume() {
+        runOnMainImmediate {
+            if (currentChannel != null && !userPaused) {
+                resumeActiveEngine()
+            }
+        }
+    }
+
+    fun onHostStop() {
+        runOnMainImmediate {
+            muteOrPauseActiveEngine(pause = true, muted = false)
+        }
     }
 
     fun refreshWebLayout() {
@@ -697,13 +738,19 @@ class DualEngineManager(
         source: StreamSource,
         resolved: YouTubeStreamResolver.ResolvedYouTube
     ) {
-        // 4 genuinely distinct WebView fallback strategies when native InnerTube stream isn't available:
-        // 1) Mobile m.youtube.com/watch with aligned real-device mobile UA (proven on real devices when embeds are restricted)
-        // 2) Privacy-enhanced youtube-nocookie.com/embed (ad-light, detects Error 150/101/153 fast)
-        // 3) First-party www.youtube.com/embed (preserves signed-in cookies)
-        // 4) Desktop www.youtube.com/watch?v=...&app=desktop (last resort with aggressive ad-skip)
+        // Multi-stage fallback when native InnerTube/NewPipe stream isn't available:
+        // 1) Official YouTube IFrame Player Core (android-youtube-player) for clean synced audio+video
+        // 2) Mobile m.youtube.com/watch with aligned real-device mobile UA
+        // 3) Privacy-enhanced youtube-nocookie.com/embed (ad-light, detects Error 150/101/153 fast)
+        // 4) First-party www.youtube.com/embed (preserves signed-in cookies)
+        // 5) Desktop www.youtube.com/watch?v=...&app=desktop (last resort)
         pendingYoutubeSourceIndex = sourceIndex
         pendingYoutubeFallbackQueue.clear()
+        if (youtubeCoreController != null) {
+            pendingYoutubeFallbackQueue.addLast(
+                YouTubeFallbackStage.CorePlayer(resolved.videoId, source)
+            )
+        }
         pendingYoutubeFallbackQueue.addLast(
             YouTubeFallbackStage.MobileWatch(resolved.mobileWatchUrl, source)
         )
@@ -723,19 +770,22 @@ class DualEngineManager(
             YouTubeFallbackStage.DesktopWatch(resolved.watchUrl, source)
         )
 
-        if (!resolved.hlsManifestUrl.isNullOrBlank()) {
-            val clientUa = resolved.hlsUserAgent?.takeIf { it.isNotBlank() }
-                ?: ExoPlayerController.DEFAULT_BROWSER_UA
-            val headers = LinkedHashMap<String, String>()
+        val primaryHeaders = LinkedHashMap<String, String>().apply {
             if (resolved.hlsExtraHeaders.isNotEmpty()) {
-                headers.putAll(resolved.hlsExtraHeaders)
+                putAll(resolved.hlsExtraHeaders)
             } else {
-                headers["User-Agent"] = clientUa
+                put(
+                    "User-Agent",
+                    resolved.hlsUserAgent?.takeIf { it.isNotBlank() } ?: ExoPlayerController.DEFAULT_BROWSER_UA
+                )
             }
+        }
+
+        if (!resolved.hlsManifestUrl.isNullOrBlank()) {
             activeTakeoverWebSourceIndex = sourceIndex
             activeTakeoverWebUrl = source.url
             activeTakeoverSniffedUrl = resolved.hlsManifestUrl
-            activeTakeoverHeaders = headers
+            activeTakeoverHeaders = primaryHeaders
             currentEngineType = EngineType.EXO
             silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true, preserveExoSurface = true)
             listener.onEngineChanged(activeCh, sourceIndex, EngineType.EXO)
@@ -748,27 +798,52 @@ class DualEngineManager(
                 source = StreamSource(
                     url = resolved.hlsManifestUrl,
                     engine = EngineType.EXO,
-                    userAgent = headers["User-Agent"].orEmpty(),
-                    referer = headers["Referer"].orEmpty(),
+                    userAgent = primaryHeaders["User-Agent"].orEmpty(),
+                    referer = primaryHeaders["Referer"].orEmpty(),
                     label = source.label
                 ),
-                extraHeaders = headers
+                extraHeaders = primaryHeaders
             )
-        } else if (!resolved.adaptiveVideoUrl.isNullOrBlank() && !resolved.adaptiveAudioUrl.isNullOrBlank()) {
-            // SmartTube-style dual-stream native playback (MergingMediaSource: H.264/VP9 video + AAC/Opus audio)
-            val clientUa = resolved.hlsUserAgent?.takeIf { it.isNotBlank() }
-                ?: ExoPlayerController.DEFAULT_BROWSER_UA
-            val headers = LinkedHashMap<String, String>()
-            if (resolved.hlsExtraHeaders.isNotEmpty()) {
-                headers.putAll(resolved.hlsExtraHeaders)
-            } else {
-                headers["User-Agent"] = clientUa
-            }
+        } else if (!resolved.dashManifestUrl.isNullOrBlank()) {
             if (!resolved.fallbackProgressiveUrl.isNullOrBlank()) {
                 pendingYoutubeFallbackQueue.addFirst(
                     YouTubeFallbackStage.NativeProgressive(
                         streamUrl = resolved.fallbackProgressiveUrl,
-                        headers = headers,
+                        headers = primaryHeaders,
+                        source = source,
+                        clientName = resolved.resolvedClientName
+                    )
+                )
+            }
+            activeTakeoverWebSourceIndex = sourceIndex
+            activeTakeoverWebUrl = source.url
+            activeTakeoverSniffedUrl = resolved.dashManifestUrl
+            activeTakeoverHeaders = primaryHeaders
+            currentEngineType = EngineType.EXO
+            silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true, preserveExoSurface = true)
+            listener.onEngineChanged(activeCh, sourceIndex, EngineType.EXO)
+            listener.onLoadingChanged(true)
+            val clientTag = resolved.resolvedClientName.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+            listener.onOsdNotice("已转原生 DASH 直连$clientTag")
+            exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+            exoController.play(
+                sessionId = sessionId,
+                source = StreamSource(
+                    url = resolved.dashManifestUrl,
+                    engine = EngineType.EXO,
+                    userAgent = primaryHeaders["User-Agent"].orEmpty(),
+                    referer = primaryHeaders["Referer"].orEmpty(),
+                    label = source.label
+                ),
+                extraHeaders = primaryHeaders
+            )
+        } else if (!resolved.adaptiveVideoUrl.isNullOrBlank() && !resolved.adaptiveAudioUrl.isNullOrBlank()) {
+            // SmartTube-style dual-stream native playback (MergingMediaSource: H.264/VP9 video + AAC/Opus audio)
+            if (!resolved.fallbackProgressiveUrl.isNullOrBlank()) {
+                pendingYoutubeFallbackQueue.addFirst(
+                    YouTubeFallbackStage.NativeProgressive(
+                        streamUrl = resolved.fallbackProgressiveUrl,
+                        headers = primaryHeaders,
                         source = source,
                         clientName = resolved.resolvedClientName
                     )
@@ -777,7 +852,7 @@ class DualEngineManager(
             activeTakeoverWebSourceIndex = sourceIndex
             activeTakeoverWebUrl = source.url
             activeTakeoverSniffedUrl = resolved.adaptiveVideoUrl
-            activeTakeoverHeaders = headers
+            activeTakeoverHeaders = primaryHeaders
             currentEngineType = EngineType.EXO
             silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true, preserveExoSurface = true)
             listener.onEngineChanged(activeCh, sourceIndex, EngineType.EXO)
@@ -791,15 +866,38 @@ class DualEngineManager(
                 source = StreamSource(
                     url = resolved.adaptiveVideoUrl,
                     engine = EngineType.EXO,
-                    userAgent = headers["User-Agent"].orEmpty(),
-                    referer = headers["Referer"].orEmpty(),
+                    userAgent = primaryHeaders["User-Agent"].orEmpty(),
+                    referer = primaryHeaders["Referer"].orEmpty(),
                     label = source.label
                 ),
-                extraHeaders = headers,
+                extraHeaders = primaryHeaders,
                 companionAudioUrl = resolved.adaptiveAudioUrl
             )
+        } else if (!resolved.fallbackProgressiveUrl.isNullOrBlank()) {
+            activeTakeoverWebSourceIndex = sourceIndex
+            activeTakeoverWebUrl = source.url
+            activeTakeoverSniffedUrl = resolved.fallbackProgressiveUrl
+            activeTakeoverHeaders = primaryHeaders
+            currentEngineType = EngineType.EXO
+            silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true, preserveExoSurface = true)
+            listener.onEngineChanged(activeCh, sourceIndex, EngineType.EXO)
+            listener.onLoadingChanged(true)
+            val clientTag = resolved.resolvedClientName.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+            listener.onOsdNotice("已转原生兼容直连$clientTag")
+            exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+            exoController.play(
+                sessionId = sessionId,
+                source = StreamSource(
+                    url = resolved.fallbackProgressiveUrl,
+                    engine = EngineType.EXO,
+                    userAgent = primaryHeaders["User-Agent"].orEmpty(),
+                    referer = primaryHeaders["Referer"].orEmpty(),
+                    label = source.label
+                ),
+                extraHeaders = primaryHeaders
+            )
         } else {
-            // If InnerTube produced no playable stream AND we have a verified official direct HLS fallback, use it immediately!
+            // If InnerTube/NewPipe produced no playable stream AND we have a verified official direct HLS fallback, use it immediately!
             if (tryStartDirectHlsFallback(activeCh, sourceIndex, source.url, sessionId)) {
                 return
             }
@@ -814,7 +912,29 @@ class DualEngineManager(
         currentSessionId = targetSessionId
         listener.onLoadingChanged(true)
         when (next) {
+            is YouTubeFallbackStage.CorePlayer -> {
+                val core = youtubeCoreController
+                if (core == null) {
+                    return startNextYouTubeFallbackStage(targetSessionId, showNotice)
+                }
+                currentEngineType = EngineType.WEB
+                isYoutubeCoreActive = true
+                silenceAndStopBothEngines(
+                    pauseWebEngine = true,
+                    clearWebBlank = true,
+                    preserveExoSurface = false,
+                    stopYoutubeCore = false
+                )
+                currentChannel?.let { ch ->
+                    listener.onEngineChanged(ch, pendingYoutubeSourceIndex ?: currentSourceIndex, EngineType.WEB)
+                }
+                if (showNotice) listener.onOsdNotice("已切换 YouTube 核心播放器")
+                core.setMuted(pausedByFocusLoss)
+                core.play(targetSessionId, next.videoId)
+            }
             is YouTubeFallbackStage.NativeProgressive -> {
+                isYoutubeCoreActive = false
+                youtubeCoreController?.stopAndHide()
                 val activeCh = currentChannel
                 val sourceIdx = pendingYoutubeSourceIndex ?: currentSourceIndex
                 currentEngineType = EngineType.EXO
@@ -843,6 +963,8 @@ class DualEngineManager(
                 )
             }
             is YouTubeFallbackStage.EmbedHtml -> {
+                isYoutubeCoreActive = false
+                youtubeCoreController?.stopAndHide()
                 currentEngineType = EngineType.WEB
                 val label = if (next.useNoCookie) "尝试无痕嵌入播放" else "尝试内嵌播放器播放"
                 if (showNotice) listener.onOsdNotice(label)
@@ -860,6 +982,8 @@ class DualEngineManager(
                 )
             }
             is YouTubeFallbackStage.MobileWatch -> {
+                isYoutubeCoreActive = false
+                youtubeCoreController?.stopAndHide()
                 currentEngineType = EngineType.WEB
                 if (showNotice) listener.onOsdNotice("切换移动版 YouTube 播放")
                 webController.load(
@@ -871,6 +995,8 @@ class DualEngineManager(
                 )
             }
             is YouTubeFallbackStage.DesktopWatch -> {
+                isYoutubeCoreActive = false
+                youtubeCoreController?.stopAndHide()
                 currentEngineType = EngineType.WEB
                 if (showNotice) listener.onOsdNotice("切换 YouTube 桌面标准播放模式")
                 val desktopUrl = when {
@@ -1189,6 +1315,7 @@ class DualEngineManager(
     }
 
     private sealed class YouTubeFallbackStage {
+        data class CorePlayer(val videoId: String, val source: StreamSource) : YouTubeFallbackStage()
         data class NativeProgressive(
             val streamUrl: String,
             val headers: Map<String, String>,
@@ -1254,12 +1381,17 @@ class DualEngineManager(
     private fun silenceAndStopBothEngines(
         pauseWebEngine: Boolean = true,
         clearWebBlank: Boolean = true,
-        preserveExoSurface: Boolean = false
+        preserveExoSurface: Boolean = false,
+        stopYoutubeCore: Boolean = true
     ) {
         exoController.setMuted(true)
         exoController.pause()
         exoController.hardStop(preserveSurface = preserveExoSurface)
         webController.hardStop(pauseEngine = pauseWebEngine, clearBlank = clearWebBlank)
+        if (stopYoutubeCore) {
+            isYoutubeCoreActive = false
+            youtubeCoreController?.stopAndHide()
+        }
     }
 
     private fun findNextBackupSourceIndex(totalSources: Int): Int? {
@@ -1301,12 +1433,16 @@ class DualEngineManager(
     }
 
     private fun muteOrPauseActiveEngine(pause: Boolean, muted: Boolean) {
-        when (currentEngineType) {
-            EngineType.EXO, EngineType.AUTO -> {
+        when {
+            isYoutubeCoreActive && youtubeCoreController != null -> {
+                youtubeCoreController.setMuted(muted)
+                if (pause) youtubeCoreController.pause()
+            }
+            currentEngineType == EngineType.EXO || currentEngineType == EngineType.AUTO -> {
                 exoController.setMuted(muted)
                 if (pause) exoController.pause()
             }
-            EngineType.WEB -> {
+            else -> {
                 webController.setMuted(muted)
                 if (pause) webController.setPaused(true)
             }
@@ -1314,12 +1450,16 @@ class DualEngineManager(
     }
 
     private fun resumeActiveEngine() {
-        when (currentEngineType) {
-            EngineType.EXO, EngineType.AUTO -> {
+        when {
+            isYoutubeCoreActive && youtubeCoreController != null -> {
+                youtubeCoreController.setMuted(false)
+                youtubeCoreController.resume()
+            }
+            currentEngineType == EngineType.EXO || currentEngineType == EngineType.AUTO -> {
                 exoController.setMuted(false)
                 exoController.resume()
             }
-            EngineType.WEB -> {
+            else -> {
                 webController.setMuted(false)
                 webController.setPaused(false)
             }

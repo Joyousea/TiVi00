@@ -761,15 +761,23 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
         binding.ivDrawerBrandIcon.clipToOutline = true
         binding.ivManageBrandIcon.clipToOutline = true
-        listOf(binding.playerView, binding.webView).forEach {
+        listOf(binding.playerView, binding.webView, binding.youtubePlayerView).forEach {
             it.isFocusable = false
             it.isFocusableInTouchMode = false
         }
+        lifecycle.addObserver(binding.youtubePlayerView)
         enableImmersiveMode()
         applyOverscanAndEdgeToEdgePadding()
         loadRecentChannelIds()
         repository = Repository.getInstance(applicationContext)
-        dualEngine = DualEngineManager(applicationContext, binding.playerView, binding.webView, repository, dualEngineListener)
+        dualEngine = DualEngineManager(
+            applicationContext,
+            binding.playerView,
+            binding.webView,
+            repository,
+            dualEngineListener,
+            binding.youtubePlayerView
+        )
         dvrStorageManager = DvrStorageManager(applicationContext)
         streamRecorder = StreamRecorder(
             context = applicationContext,
@@ -806,16 +814,14 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         enableImmersiveMode()
         if (hasRestoredInitialChannel && dualEngine.getCurrentChannel() != null) {
-            if (dualEngine.getCurrentEngineType() == EngineType.WEB) dualEngine.webController.setPaused(false)
-            else dualEngine.exoController.resume()
+            dualEngine.onHostResume()
         }
     }
 
     override fun onStop() {
         super.onStop()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isInPictureInPictureMode) {
-            if (dualEngine.getCurrentEngineType() == EngineType.WEB) dualEngine.webController.setPaused(true)
-            else dualEngine.exoController.pause()
+            dualEngine.onHostStop()
         }
     }
 
