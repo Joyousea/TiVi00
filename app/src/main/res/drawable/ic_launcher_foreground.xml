@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_launcher_art_1797608670106"
+        android:drawable="@drawable/tiviauto_liquid_icon_fg"
         android:gravity="center" />
 </layer-list>

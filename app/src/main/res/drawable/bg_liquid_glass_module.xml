@@ -11,7 +11,7 @@
             <corners android:radius="20dp" />
             <stroke
                 android:width="0.75dp"
-                android:color="#2EFFFFFF" />
+                android:color="#30FFFFFF" />
         </shape>
     </item>
     <item
@@ -23,9 +23,9 @@
             <gradient
                 android:angle="270"
                 android:centerColor="#00FFFFFF"
-                android:centerY="0.35"
-                android:endColor="#00FFFFFF"
-                android:startColor="#14FFFFFF"
+                android:centerY="0.34"
+                android:endColor="#0882B4FF"
+                android:startColor="#16FFFFFF"
                 android:type="linear" />
             <corners android:radius="19dp" />
         </shape>

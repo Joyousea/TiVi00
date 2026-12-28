@@ -621,11 +621,15 @@
                 android:orientation="horizontal"
                 android:paddingBottom="10dp">
 
-                <View
-                    android:layout_width="7dp"
-                    android:layout_height="7dp"
-                    android:layout_marginEnd="9dp"
-                    android:background="@drawable/bg_live_red_dot" />
+                <ImageView
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:layout_marginEnd="10dp"
+                    android:background="@drawable/bg_brand_icon_frame"
+                    android:contentDescription="@null"
+                    android:padding="1dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/tiviauto_liquid_icon_fg" />
 
                 <TextView
                     android:layout_width="wrap_content"
@@ -1115,7 +1119,7 @@
             android:id="@+id/nativeImportOverlay"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="@color/apple_scrim"
+            android:background="@color/apple_liquid_scrim"
             android:clickable="true"
             android:focusable="false"
             android:padding="12dp"
@@ -1434,12 +1438,16 @@
                     android:orientation="horizontal"
                     android:paddingBottom="6dp">
 
-                    <View
-                        android:layout_width="7dp"
-                        android:layout_height="7dp"
-                        android:layout_marginStart="4dp"
-                        android:layout_marginEnd="7dp"
-                        android:background="@drawable/bg_live_dot" />
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:layout_marginStart="2dp"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_brand_icon_frame"
+                        android:contentDescription="@null"
+                        android:padding="1dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/tiviauto_liquid_icon_fg" />
 
                     <TextView
                         android:layout_width="wrap_content"
@@ -2338,7 +2346,7 @@
         android:id="@+id/sourcePickerOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@color/apple_scrim"
+        android:background="@color/apple_liquid_scrim"
         android:clickable="true"
         android:focusable="false"
         android:padding="20dp"
@@ -2441,7 +2449,7 @@
         android:id="@+id/qrZoomOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@color/apple_scrim"
+        android:background="@color/apple_liquid_scrim"
         android:clickable="true"
         android:focusable="true"
         android:visibility="gone">
@@ -2531,7 +2539,7 @@
         android:id="@+id/dvrOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#B3000000"
+        android:background="@color/apple_liquid_scrim"
         android:clickable="true"
         android:elevation="26dp"
         android:focusable="true"
@@ -2545,10 +2553,19 @@
             android:layout_gravity="center"
             android:background="@drawable/bg_glass_panel"
             android:clickable="true"
-            android:elevation="12dp"
+            android:elevation="18dp"
             android:focusable="false"
             android:orientation="vertical"
-            android:padding="18dp">
+            android:paddingHorizontal="20dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="18dp">
+
+            <View
+                android:layout_width="36dp"
+                android:layout_height="4dp"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_sheet_grabber" />
 
             <LinearLayout
                 android:layout_width="match_parent"
