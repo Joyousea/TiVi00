@@ -1,6 +1,9 @@
 package com.example.player
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -108,7 +111,19 @@ class YouTubeStreamResolver(
         val expiresAtMs: Long
     )
 
+    private data class PlaylistCacheEntry(
+        val info: YouTubePlaylistInfo,
+        val expiresAtMs: Long
+    )
+
+    private data class ParsedVideoCacheEntry(
+        val parsed: ParsedVideo,
+        val expiresAtMs: Long
+    )
+
     private val cache = ConcurrentHashMap<String, CacheEntry>()
+    private val playlistCache = ConcurrentHashMap<String, PlaylistCacheEntry>()
+    private val parsedVideoHintCache = ConcurrentHashMap<String, ParsedVideoCacheEntry>()
     // Per-client cooldown so one blocked client never kills the other 5 clients.
     private val clientCooldownUntilMs = ConcurrentHashMap<String, Long>()
     @Volatile private var cachedVisitorData: String = ""
@@ -125,9 +140,52 @@ class YouTubeStreamResolver(
     /** Clears all cached resolutions and cooldowns (e.g. immediately after YouTube login). */
     fun invalidateCachesAndCooldown() {
         cache.clear()
+        playlistCache.clear()
+        parsedVideoHintCache.clear()
         clientCooldownUntilMs.clear()
         cachedVisitorData = ""
         visitorDataExpiresAtMs = 0L
+    }
+
+    /** Zero-hop cache read for already-parsed YouTube playlist / channel videos metadata. */
+    fun getCachedPlaylist(rawUrl: String): YouTubePlaylistInfo? {
+        val normalized = normalizeYouTubeUrl(rawUrl)
+        val entry = playlistCache[normalized] ?: playlistCache[rawUrl.trim()] ?: return null
+        return if (System.currentTimeMillis() <= entry.expiresAtMs) {
+            entry.info
+        } else {
+            playlistCache.remove(normalized)
+            playlistCache.remove(rawUrl.trim())
+            null
+        }
+    }
+
+    private fun storePlaylistCache(rawUrl: String, normalized: String, info: YouTubePlaylistInfo) {
+        val exp = System.currentTimeMillis() + CACHE_PLAYLIST_TTL_MS
+        playlistCache[normalized] = PlaylistCacheEntry(info, exp)
+        if (rawUrl.trim() != normalized) {
+            playlistCache[rawUrl.trim()] = PlaylistCacheEntry(info, exp)
+        }
+    }
+
+    private fun getCachedParsedVideoHint(rawUrl: String): ParsedVideo? {
+        val normalized = normalizeYouTubeUrl(rawUrl)
+        val entry = parsedVideoHintCache[normalized] ?: parsedVideoHintCache[rawUrl.trim()] ?: return null
+        return if (System.currentTimeMillis() <= entry.expiresAtMs) {
+            entry.parsed
+        } else {
+            parsedVideoHintCache.remove(normalized)
+            parsedVideoHintCache.remove(rawUrl.trim())
+            null
+        }
+    }
+
+    private fun storeParsedVideoHint(rawUrl: String, normalized: String, parsed: ParsedVideo) {
+        val exp = System.currentTimeMillis() + CACHE_EMBED_TTL_MS
+        parsedVideoHintCache[normalized] = ParsedVideoCacheEntry(parsed, exp)
+        if (rawUrl.trim() != normalized) {
+            parsedVideoHintCache[rawUrl.trim()] = ParsedVideoCacheEntry(parsed, exp)
+        }
     }
 
     /** Synchronous zero-hop cache read for instant zapping onto already-resolved YouTube channels. */
@@ -224,6 +282,28 @@ class YouTubeStreamResolver(
         val html = fetchHtmlBounded(encodeYouTubeUrl(normalized))
         if (!html.isNullOrBlank()) {
             harvestVisitorData(html)
+            // Seed playlist & videoId caches from the exact same HTML fetch to avoid duplicate 3MB downloads on import
+            val fallbackTitle = deriveFallbackTitle(normalized)
+            val withoutQuery = normalized.substringBefore('?').substringBefore('#').trimEnd('/')
+            val wantsLive = LIVE_TAIL_REGEX.containsMatchIn(withoutQuery) ||
+                STREAMS_TAIL_REGEX.containsMatchIn(withoutQuery)
+            if (isYouTubePlaylistOrVideosUrl(normalized)) {
+                extractPlaylistFromHtml(html, normalized, fallbackTitle, maxItems = 40)
+                    ?.takeIf { it.videos.isNotEmpty() }
+                    ?.let { info ->
+                        storePlaylistCache(rawUrl, normalized, info)
+                        if (!wantsLive && directId == null) {
+                            info.videos.firstOrNull()?.let { first ->
+                                storeParsedVideoHint(rawUrl, normalized, ParsedVideo(first.videoId, isLive = first.isLive, source = "importPlaylistHtml"))
+                            }
+                        }
+                    }
+            }
+            if (directId == null && getCachedParsedVideoHint(normalized) == null) {
+                extractVideoIdFromHtml(html, preferLiveOnly = wantsLive)?.let { parsed ->
+                    storeParsedVideoHint(rawUrl, normalized, parsed)
+                }
+            }
             extractTitleFromHtml(html)?.let { return@withContext it }
         }
         deriveFallbackTitle(normalized)
@@ -233,9 +313,16 @@ class YouTubeStreamResolver(
      * Fetches selectable videos from a YouTube playlist or channel /videos /streams URL
      * (e.g. https://www.youtube.com/@bbc/videos or https://www.youtube.com/playlist?list=...).
      */
-    suspend fun fetchVideoList(rawUrl: String, maxItems: Int = 40): YouTubePlaylistInfo? = withContext(Dispatchers.IO) {
+    suspend fun fetchVideoList(
+        rawUrl: String,
+        maxItems: Int = 40,
+        forceRefresh: Boolean = false
+    ): YouTubePlaylistInfo? = withContext(Dispatchers.IO) {
         val normalized = normalizeYouTubeUrl(rawUrl)
         if (!isYouTubeUrl(normalized)) return@withContext null
+        if (!forceRefresh) {
+            getCachedPlaylist(normalized)?.let { return@withContext it }
+        }
         val fallbackTitle = deriveFallbackTitle(normalized)
         val listId = extractPlaylistIdFromUrl(normalized)
         if (listId != null && !listId.startsWith("RD", ignoreCase = true)) {
@@ -245,18 +332,36 @@ class YouTubeStreamResolver(
                 harvestVisitorData(html)
                 extractPlaylistFromHtml(html, playlistUrl, fallbackTitle, maxItems)
                     ?.takeIf { it.videos.isNotEmpty() }
-                    ?.let { return@withContext it }
+                    ?.let { info ->
+                        storePlaylistCache(rawUrl, normalized, info)
+                        if (extractDirectVideoId(normalized) == null) {
+                            info.videos.firstOrNull()?.let { first ->
+                                storeParsedVideoHint(rawUrl, normalized, ParsedVideo(first.videoId, isLive = first.isLive, source = "playlistHtml"))
+                            }
+                        }
+                        return@withContext info
+                    }
             }
             val rssXml = fetchRssBounded("https://www.youtube.com/feeds/videos.xml?playlist_id=$listId")
             if (!rssXml.isNullOrBlank()) {
                 extractPlaylistFromRssXml(rssXml, playlistUrl, fallbackTitle, maxItems)
                     ?.takeIf { it.videos.isNotEmpty() }
-                    ?.let { return@withContext it }
+                    ?.let { info ->
+                        storePlaylistCache(rawUrl, normalized, info)
+                        if (extractDirectVideoId(normalized) == null) {
+                            info.videos.firstOrNull()?.let { first ->
+                                storeParsedVideoHint(rawUrl, normalized, ParsedVideo(first.videoId, isLive = first.isLive, source = "playlistRss"))
+                            }
+                        }
+                        return@withContext info
+                    }
             }
             return@withContext null
         }
 
         val withoutQuery = normalized.substringBefore('?').substringBefore('#').trimEnd('/')
+        val wantsLive = LIVE_TAIL_REGEX.containsMatchIn(withoutQuery) ||
+            STREAMS_TAIL_REGEX.containsMatchIn(withoutQuery)
         val candidateUrls = buildList {
             if (!VIDEOS_TAIL_REGEX.containsMatchIn(withoutQuery) &&
                 !STREAMS_TAIL_REGEX.containsMatchIn(withoutQuery) &&
@@ -278,7 +383,15 @@ class YouTubeStreamResolver(
                 }
                 extractPlaylistFromHtml(html, normalized, fallbackTitle, maxItems)
                     ?.takeIf { it.videos.isNotEmpty() }
-                    ?.let { return@withContext it }
+                    ?.let { info ->
+                        storePlaylistCache(rawUrl, normalized, info)
+                        if (!wantsLive) {
+                            info.videos.firstOrNull()?.let { first ->
+                                storeParsedVideoHint(rawUrl, normalized, ParsedVideo(first.videoId, isLive = first.isLive, source = "channelVideosHtml"))
+                            }
+                        }
+                        return@withContext info
+                    }
             }
         }
 
@@ -287,7 +400,15 @@ class YouTubeStreamResolver(
             if (!rssXml.isNullOrBlank()) {
                 extractPlaylistFromRssXml(rssXml, normalized, fallbackTitle, maxItems)
                     ?.takeIf { it.videos.isNotEmpty() }
-                    ?.let { return@withContext it }
+                    ?.let { info ->
+                        storePlaylistCache(rawUrl, normalized, info)
+                        if (!wantsLive) {
+                            info.videos.firstOrNull()?.let { first ->
+                                storeParsedVideoHint(rawUrl, normalized, ParsedVideo(first.videoId, isLive = false, source = "channelRss"))
+                            }
+                        }
+                        return@withContext info
+                    }
             }
         }
         null
@@ -346,23 +467,39 @@ class YouTubeStreamResolver(
     }.getOrNull()
 
     private fun resolveChannelVideo(rawUrl: String): ParsedVideo? {
+        getCachedParsedVideoHint(rawUrl)?.let { return it }
         val withoutQuery = rawUrl.trim().substringBefore('?').substringBefore('#').trimEnd('/')
         if (withoutQuery.contains("/playlist", ignoreCase = true)) {
+            getCachedPlaylist(rawUrl)?.videos?.firstOrNull()?.let {
+                return ParsedVideo(it.videoId, isLive = it.isLive, source = "playlistCache")
+            }
             val listId = extractPlaylistIdFromUrl(rawUrl)
             val playlistUrl = if (listId != null) "https://www.youtube.com/playlist?list=$listId" else encodeYouTubeUrl(rawUrl)
             val html = fetchHtmlBounded(playlistUrl, useDesktopUa = true)
             if (!html.isNullOrBlank()) {
                 harvestVisitorData(html)
-                extractPlaylistFromHtml(html, playlistUrl, maxItems = 10)
-                    ?.videos?.firstOrNull()
-                    ?.let { return ParsedVideo(it.videoId, isLive = it.isLive, source = "playlistHtml") }
+                extractPlaylistFromHtml(html, playlistUrl, maxItems = 40)
+                    ?.takeIf { it.videos.isNotEmpty() }
+                    ?.let { info ->
+                        storePlaylistCache(rawUrl, normalizeYouTubeUrl(rawUrl), info)
+                        val first = info.videos.first()
+                        val parsed = ParsedVideo(first.videoId, isLive = first.isLive, source = "playlistHtml")
+                        storeParsedVideoHint(rawUrl, normalizeYouTubeUrl(rawUrl), parsed)
+                        return parsed
+                    }
             }
             if (listId != null && !listId.startsWith("RD", ignoreCase = true)) {
                 val rssXml = fetchRssBounded("https://www.youtube.com/feeds/videos.xml?playlist_id=$listId")
                 if (!rssXml.isNullOrBlank()) {
-                    extractPlaylistFromRssXml(rssXml, playlistUrl, maxItems = 10)
-                        ?.videos?.firstOrNull()
-                        ?.let { return ParsedVideo(it.videoId, isLive = it.isLive, source = "playlistRss") }
+                    extractPlaylistFromRssXml(rssXml, playlistUrl, maxItems = 40)
+                        ?.takeIf { it.videos.isNotEmpty() }
+                        ?.let { info ->
+                            storePlaylistCache(rawUrl, normalizeYouTubeUrl(rawUrl), info)
+                            val first = info.videos.first()
+                            val parsed = ParsedVideo(first.videoId, isLive = first.isLive, source = "playlistRss")
+                            storeParsedVideoHint(rawUrl, normalizeYouTubeUrl(rawUrl), parsed)
+                            return parsed
+                        }
                 }
             }
             return null
@@ -383,11 +520,18 @@ class YouTubeStreamResolver(
                 val html = fetchHtmlBounded(encodeYouTubeUrl(candidate), useDesktopUa = true)
                 if (!html.isNullOrBlank()) {
                     harvestVisitorData(html)
-                    extractVideoIdFromHtml(html, preferLiveOnly = true)?.let { return it }
+                    extractVideoIdFromHtml(html, preferLiveOnly = true)?.let { parsed ->
+                        storeParsedVideoHint(rawUrl, normalizeYouTubeUrl(rawUrl), parsed)
+                        return parsed
+                    }
                 }
             }
             // Do not silently substitute a random VOD upload from /videos when the user asked for /live.
             return null
+        }
+
+        getCachedPlaylist(rawUrl)?.videos?.firstOrNull()?.let {
+            return ParsedVideo(it.videoId, isLive = it.isLive, source = "playlistCache")
         }
 
         var discoveredChannelId: String? = extractChannelIdFromUrl(rawUrl)
@@ -398,15 +542,29 @@ class YouTubeStreamResolver(
                 if (discoveredChannelId == null) {
                     discoveredChannelId = extractChannelIdFromHtml(html)
                 }
-                extractVideoIdFromHtml(html, preferLiveOnly = false)?.let { return it }
+                if (VIDEOS_TAIL_REGEX.containsMatchIn(candidate.substringBefore('?').trimEnd('/'))) {
+                    extractPlaylistFromHtml(html, rawUrl, deriveFallbackTitle(rawUrl), maxItems = 40)
+                        ?.takeIf { it.videos.isNotEmpty() }
+                        ?.let { storePlaylistCache(rawUrl, normalizeYouTubeUrl(rawUrl), it) }
+                }
+                extractVideoIdFromHtml(html, preferLiveOnly = false)?.let { parsed ->
+                    storeParsedVideoHint(rawUrl, normalizeYouTubeUrl(rawUrl), parsed)
+                    return parsed
+                }
             }
         }
         if (!discoveredChannelId.isNullOrBlank()) {
             val rssXml = fetchRssBounded("https://www.youtube.com/feeds/videos.xml?channel_id=$discoveredChannelId")
             if (!rssXml.isNullOrBlank()) {
-                extractPlaylistFromRssXml(rssXml, rawUrl, maxItems = 5)
-                    ?.videos?.firstOrNull()
-                    ?.let { return ParsedVideo(it.videoId, isLive = false, source = "channelRss") }
+                extractPlaylistFromRssXml(rssXml, rawUrl, deriveFallbackTitle(rawUrl), maxItems = 40)
+                    ?.takeIf { it.videos.isNotEmpty() }
+                    ?.let { info ->
+                        storePlaylistCache(rawUrl, normalizeYouTubeUrl(rawUrl), info)
+                        val first = info.videos.first()
+                        val parsed = ParsedVideo(first.videoId, isLive = false, source = "channelRss")
+                        storeParsedVideoHint(rawUrl, normalizeYouTubeUrl(rawUrl), parsed)
+                        return parsed
+                    }
             }
         }
         return null
@@ -442,9 +600,18 @@ class YouTubeStreamResolver(
             if (!response.isSuccessful) return@use null
             val body = response.body ?: return@use null
             val source = body.source()
-            source.request(MAX_HTML_BYTES)
-            val byteCount = minOf(source.buffer.size, MAX_HTML_BYTES)
-            source.buffer.readUtf8(byteCount)
+            // Salvage already-buffered HTML chunks if a large 2-3MB YouTube response hits readTimeout mid-stream
+            val out = okio.Buffer()
+            try {
+                while (out.size < MAX_HTML_BYTES) {
+                    val toRead = minOf(32L * 1024L, MAX_HTML_BYTES - out.size)
+                    val read = source.read(out, toRead)
+                    if (read == -1L) break
+                }
+            } catch (_: Exception) {
+                if (out.size < MIN_PARTIAL_HTML_BYTES) return@use null
+            }
+            if (out.size == 0L) null else out.readUtf8()
         }
     }.getOrNull()
 
@@ -479,7 +646,7 @@ class YouTubeStreamResolver(
         val loginRequired: Boolean = false
     )
 
-    private fun tryFetchInnerTubeStream(
+    private suspend fun tryFetchInnerTubeStream(
         videoId: String,
         preferLive: Boolean,
         maxHeight: Int = 1080
@@ -495,73 +662,80 @@ class YouTubeStreamResolver(
             ""
         }
 
+        val activeClients = INNERTUBE_CLIENTS.filter { client ->
+            hasAuth || now >= (clientCooldownUntilMs[client.clientName] ?: 0L)
+        }
+        if (activeClients.isEmpty()) {
+            return InnerTubeAttemptResult(requiresLogin = false)
+        }
+
         var loginRequiredHits = 0
         var triedCount = 0
         val deadlineMs = now + INNERTUBE_TOTAL_BUDGET_MS
 
-        for (client in INNERTUBE_CLIENTS) {
+        // Race clients in parallel pairs so fast native HLS/MP4 wins immediately and blocked IPs fall back to WebView in <=3.8s
+        for (batch in activeClients.chunked(2)) {
             if (System.currentTimeMillis() >= deadlineMs) break
-            if (!hasAuth) {
-                val until = clientCooldownUntilMs[client.clientName] ?: 0L
-                if (now < until) continue
-            }
-            triedCount += 1
-            val allowCookies = shouldSendCookiesToClient(
-                sendCookies = client.sendCookies,
-                isWebOrEmbedded = client.isWebOrEmbedded,
-                hasAuth = hasAuth
-            )
-            val resp = requestInnerTubePlayer(
-                videoId = videoId,
-                spec = client,
-                preferLive = preferLive,
-                maxHeight = maxHeight,
-                visitorData = visitorData,
-                cookieHeader = if (allowCookies) cookie else "",
-                sapisid = if (allowCookies) sapisid else null
-            )
-            if (!resp.streamUrl.isNullOrBlank()) {
-                val streamHeaders = buildMap {
-                    put("User-Agent", client.userAgent)
-                    // Native mobile/VR/VisionOS clients do NOT send youtube.com Referer to googlevideo CDN.
-                    if (client.isWebOrEmbedded) {
-                        put("Referer", "https://www.youtube.com/")
-                        put("Origin", "https://www.youtube.com")
-                    }
-                    if (allowCookies && cookie.isNotBlank()) {
-                        put("Cookie", cookie)
-                    }
-                }
-                val isHls = resp.streamUrl.contains("manifest.googlevideo.com", true) ||
-                    resp.streamUrl.contains(".m3u8", true)
-                when (probeStream(resp.streamUrl, streamHeaders, isHls)) {
-                    ProbeOutcome.VALID -> {
-                        clientCooldownUntilMs.remove(client.clientName)
-                        return InnerTubeAttemptResult(
-                            streamUrl = resp.streamUrl,
-                            userAgent = client.userAgent,
-                            streamHeaders = streamHeaders,
-                            requiresLogin = false,
-                            clientName = client.clientName
+            val results = coroutineScope {
+                batch.map { client ->
+                    async(Dispatchers.IO) {
+                        val allowCookies = shouldSendCookiesToClient(
+                            sendCookies = client.sendCookies,
+                            isWebOrEmbedded = client.isWebOrEmbedded,
+                            hasAuth = hasAuth
                         )
-                    }
-                    ProbeOutcome.INVALID -> {
-                        if (!hasAuth) {
-                            clientCooldownUntilMs[client.clientName] = now + CLIENT_COOLDOWN_MS
+                        val resp = requestInnerTubePlayer(
+                            videoId = videoId,
+                            spec = client,
+                            preferLive = preferLive,
+                            maxHeight = maxHeight,
+                            visitorData = visitorData,
+                            cookieHeader = if (allowCookies) cookie else "",
+                            sapisid = if (allowCookies) sapisid else null
+                        )
+                        var winner: InnerTubeAttemptResult? = null
+                        if (!resp.streamUrl.isNullOrBlank()) {
+                            val streamHeaders = buildMap {
+                                put("User-Agent", client.userAgent)
+                                if (client.isWebOrEmbedded) {
+                                    put("Referer", "https://www.youtube.com/")
+                                    put("Origin", "https://www.youtube.com")
+                                }
+                                if (allowCookies && cookie.isNotBlank()) {
+                                    put("Cookie", cookie)
+                                }
+                            }
+                            val isHls = resp.streamUrl.contains("manifest.googlevideo.com", true) ||
+                                resp.streamUrl.contains(".m3u8", true)
+                            when (probeStream(resp.streamUrl, streamHeaders, isHls)) {
+                                ProbeOutcome.VALID -> {
+                                    clientCooldownUntilMs.remove(client.clientName)
+                                    winner = InnerTubeAttemptResult(
+                                        streamUrl = resp.streamUrl,
+                                        userAgent = client.userAgent,
+                                        streamHeaders = streamHeaders,
+                                        requiresLogin = false,
+                                        clientName = client.clientName
+                                    )
+                                }
+                                ProbeOutcome.INVALID -> {
+                                    if (!hasAuth) {
+                                        clientCooldownUntilMs[client.clientName] = System.currentTimeMillis() + CLIENT_COOLDOWN_MS
+                                    }
+                                }
+                                ProbeOutcome.TRANSIENT_ERROR -> Unit
+                            }
+                        } else if (resp.blocked && !hasAuth) {
+                            clientCooldownUntilMs[client.clientName] = System.currentTimeMillis() + CLIENT_COOLDOWN_MS
                         }
-                        continue
+                        Triple(client, resp, winner)
                     }
-                    ProbeOutcome.TRANSIENT_ERROR -> {
-                        // Do not falsely cool down a healthy InnerTube client on a transient CDN timeout.
-                        continue
-                    }
-                }
+                }.awaitAll()
             }
-            if (resp.loginRequired) {
-                loginRequiredHits += 1
-            }
-            if (resp.blocked && !hasAuth) {
-                clientCooldownUntilMs[client.clientName] = now + CLIENT_COOLDOWN_MS
+            for ((_, resp, winner) in results) {
+                triedCount += 1
+                if (winner != null) return winner
+                if (resp.loginRequired) loginRequiredHits += 1
             }
         }
         return InnerTubeAttemptResult(
@@ -726,12 +900,14 @@ class YouTubeStreamResolver(
         private const val INNERTUBE_PLAYER_ENDPOINT =
             "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
         private const val MAX_HTML_BYTES = 3L * 1024L * 1024L
+        private const val MIN_PARTIAL_HTML_BYTES = 8L * 1024L
         private const val MAX_RSS_BYTES = 512L * 1024L
         private const val CACHE_HLS_TTL_MS = 10L * 60L * 1000L
         private const val CACHE_EMBED_TTL_MS = 6L * 60L * 1000L
+        private const val CACHE_PLAYLIST_TTL_MS = 10L * 60L * 1000L
         private const val CACHE_LOGIN_REQUIRED_TTL_MS = 3L * 60L * 1000L
         private const val CLIENT_COOLDOWN_MS = 5L * 60L * 1000L
-        private const val INNERTUBE_TOTAL_BUDGET_MS = 8_500L
+        private const val INNERTUBE_TOTAL_BUDGET_MS = 3_800L
         private const val VISITOR_DATA_TTL_MS = 20L * 60L * 1000L
         private const val MAX_TITLE_LEN = 60
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -1815,6 +1991,7 @@ class YouTubeStreamResolver(
                           f.contentWindow.postMessage(JSON.stringify({event:'command',func:'playVideo',args:[]}), '*');
                         } catch(e){}
                       }
+                      var stalledStateTicks = 0;
                       window.addEventListener('message', function(ev){
                         try {
                           var d = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
@@ -1827,9 +2004,15 @@ class YouTubeStreamResolver(
                               reportError('YouTube 嵌入受限 (' + code + ')');
                             }
                           } else if(d.event === 'onStateChange' && (d.info === 1 || d.info === 3)){
+                            stalledStateTicks = 0;
                             notify();
-                          } else if(d.event === 'infoDelivery' && d.info && (d.info.playerState === 1 || d.info.playerState === 3)){
-                            notify();
+                          } else if(d.event === 'infoDelivery' && d.info){
+                            if(d.info.playerState === 1 || d.info.playerState === 3){
+                              stalledStateTicks = 0;
+                              notify();
+                            } else if(d.info.playerState === 5 || d.info.playerState === -1){
+                              stalledStateTicks++;
+                            }
                           }
                         } catch(e){}
                       });
@@ -1839,16 +2022,20 @@ class YouTubeStreamResolver(
                           sendHandshake(f, false);
                           listenTimer = setInterval(function(){
                             listenTries++;
-                            if(notified || errored || listenTries > 12){ stopListen(); return; }
-                            sendHandshake(f, listenTries === 5);
-                          }, 700);
+                            if(notified || errored || listenTries > 10){ stopListen(); return; }
+                            if(listenTries === 2){ stalledStateTicks = 0; sendHandshake(f, true); }
+                            else { sendHandshake(f, false); }
+                            if (listenTries >= 6 && stalledStateTicks >= 4) {
+                              reportError('YouTube 嵌入播放未启动，正在切换线路');
+                            }
+                          }, 500);
                         });
                       }
                       setTimeout(function(){
                         if(!notified && !errored){
                           reportError('YouTube 嵌入页未响应，正在切换线路');
                         }
-                      }, 10500);
+                      }, 6500);
                     })();
                   </script>
                 </body>

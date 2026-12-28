@@ -117,7 +117,7 @@ class MainActivity : AppCompatActivity() {
     private var currentWebRenderLabel = "网页：硬件层"
     private var curtainGeneration = 0L
     private val previewUpdateRunnable = Runnable { refreshImportPreview() }
-    private val youtubeMetaResolver by lazy { YouTubeStreamResolver() }
+    private val youtubeMetaResolver: YouTubeStreamResolver get() = dualEngine.youtubeResolver
     private val lastPlaylistUrlByChannelId = HashMap<String, String>()
 
     private val openDocumentLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -2316,18 +2316,22 @@ class MainActivity : AppCompatActivity() {
                         groupEntries = buildGroupEntries(updated, repository.getFavoriteChannelIdsSnapshot())
                         val idx = updated.indexOfFirst { it.id == added.id }
                         val firstUrl = added.sources.firstOrNull()?.url.orEmpty()
-                        if (YouTubeStreamResolver.isYouTubePlaylistOrVideosUrl(firstUrl)) {
+                        val isListUrl = YouTubeStreamResolver.isYouTubePlaylistOrVideosUrl(firstUrl)
+                        if (isListUrl) {
                             lastPlaylistUrlByChannelId[added.id] = firstUrl
-                            if (idx >= 0) currentChannelIndex = idx
-                            updateQuickYouTubeButtons(added)
-                            showToast("已保存列表频道：${added.name}，正在获取视频列表…")
-                            openYouTubePlaylistPicker(added, firstUrl)
+                        }
+                        if (idx >= 0) {
+                            playChannelAtIndex(idx)
                         } else {
-                            if (idx >= 0) {
-                                playChannelAtIndex(idx)
-                            } else {
-                                dualEngine.playChannel(added, 0)
+                            dualEngine.playChannel(added, 0)
+                        }
+                        updateQuickYouTubeButtons(added)
+                        if (isListUrl) {
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                runCatching { youtubeMetaResolver.fetchVideoList(firstUrl, maxItems = 40) }
                             }
+                            showToast("已添加并播放：${added.name}（可点「选集」切换视频）")
+                        } else {
                             showToast("已添加并播放：${added.name}")
                         }
                     } else {
@@ -3434,11 +3438,18 @@ class MainActivity : AppCompatActivity() {
         openYouTubePlaylistPicker(ch, playlistUrl)
     }
 
-    private fun openYouTubePlaylistPicker(channel: Channel, playlistUrl: String) {
+    private fun openYouTubePlaylistPicker(
+        channel: Channel,
+        playlistUrl: String,
+        forceRefresh: Boolean = false
+    ) {
         lastPlaylistUrlByChannelId[channel.id] = playlistUrl
-        showToast("正在加载视频列表…")
+        val hasCached = !forceRefresh && youtubeMetaResolver.getCachedPlaylist(playlistUrl) != null
+        if (!hasCached) {
+            showToast("正在加载视频列表…")
+        }
         lifecycleScope.launch {
-            val info = youtubeMetaResolver.fetchVideoList(playlistUrl, maxItems = 40)
+            val info = youtubeMetaResolver.fetchVideoList(playlistUrl, maxItems = 40, forceRefresh = forceRefresh)
             if (isFinishing || isDestroyed) return@launch
             if (info == null || info.videos.isEmpty()) {
                 AlertDialog.Builder(this@MainActivity)
@@ -3469,7 +3480,7 @@ class MainActivity : AppCompatActivity() {
                     dualEngine.playTemporaryYouTubeVideo(channel, chosen)
                 }
                 .setNeutralButton("刷新列表") { _, _ ->
-                    openYouTubePlaylistPicker(channel, playlistUrl)
+                    openYouTubePlaylistPicker(channel, playlistUrl, forceRefresh = true)
                 }
                 .setNegativeButton("取消", null)
                 .show()

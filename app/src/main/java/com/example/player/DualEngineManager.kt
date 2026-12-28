@@ -78,7 +78,7 @@ class DualEngineManager(
     private var activeTakeoverWebUrl: String? = null
     private var activeTakeoverSniffedUrl: String? = null
     private var activeTakeoverHeaders: Map<String, String> = emptyMap()
-    private val youtubeResolver = YouTubeStreamResolver(
+    val youtubeResolver = YouTubeStreamResolver(
         cookieProvider = { url ->
             runCatching { android.webkit.CookieManager.getInstance().getCookie(url) }.getOrNull()
         }
@@ -753,8 +753,8 @@ class DualEngineManager(
                 if (showNotice) listener.onOsdNotice("切换 YouTube 桌面标准播放模式")
                 val desktopUrl = when {
                     next.watchUrl.contains("app=desktop", ignoreCase = true) -> next.watchUrl
-                    next.watchUrl.contains('?') -> "${next.watchUrl}&app=desktop&persist_app=1"
-                    else -> "${next.watchUrl}?app=desktop&persist_app=1"
+                    next.watchUrl.contains('?') -> "${next.watchUrl}&app=desktop"
+                    else -> "${next.watchUrl}?app=desktop"
                 }
                 webController.load(
                     sessionId = targetSessionId,

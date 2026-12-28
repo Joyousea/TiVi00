@@ -799,7 +799,7 @@ class WebViewController(
         }
         private const val JS_BRIDGE_NAME = "TiviAutoBridge"
         const val PAGE_LOAD_TIMEOUT_MS = 10_500L
-        const val YOUTUBE_PAGE_LOAD_TIMEOUT_MS = 20_000L
+        const val YOUTUBE_PAGE_LOAD_TIMEOUT_MS = 14_000L
         const val DESKTOP_CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val MOBILE_CHROME_UA =

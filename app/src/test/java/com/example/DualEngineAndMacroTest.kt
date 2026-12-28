@@ -954,4 +954,39 @@ class DualEngineAndMacroTest {
         }
         assertEquals(3, ytCount)
     }
+
+    @Test
+    fun `YouTube fast-start fixes handle playlist navigation, quick embed handshake, and shared resolver cache`() {
+        val yt = com.example.player.YouTubeStreamResolver
+        val embedHtml = yt.buildEmbedHtmlWrapper("gCNeDWCI0vo", useNoCookie = false)
+        assertTrue(embedHtml.contains("listenTries === 2"))
+        assertTrue(embedHtml.contains("d.info.playerState === 5 || d.info.playerState === -1"))
+        assertTrue(embedHtml.contains("}, 6500);"))
+        assertFalse(embedHtml.contains("setTimeout(notify,"))
+
+        assertEquals(14_000L, WebViewController.YOUTUBE_PAGE_LOAD_TIMEOUT_MS)
+
+        val resolver = com.example.player.YouTubeStreamResolver()
+        org.junit.Assert.assertNull(resolver.getCachedPlaylist("https://www.youtube.com/@bbc/videos"))
+        resolver.invalidateCachesAndCooldown()
+        org.junit.Assert.assertNull(resolver.getCachedPlaylist("https://www.youtube.com/playlist?list=PL1234567890"))
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val raw = context.assets.open("default_scripts.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val arr = org.json.JSONArray(raw)
+        var checked = 0
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val id = obj.optString("id")
+            if (id in setOf("builtin_youtube_live_embed", "builtin_youtube_nocookie_live_embed", "builtin_youtu_be_live_embed")) {
+                checked++
+                val js = obj.getString("jsCode")
+                assertTrue(id, js.contains("""path.indexOf("/playlist") >= 0"""))
+                assertTrue(id, js.contains("ytd-playlist-video-renderer"))
+                assertTrue(id, js.contains("fastListPath ? 500 : 1800"))
+                assertTrue(id, js.contains("isListOrChannelPath"))
+            }
+        }
+        assertEquals(3, checked)
+    }
 }
