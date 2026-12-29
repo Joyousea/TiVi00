@@ -53,9 +53,11 @@ object NewPipeYouTubeExtractor {
 
     private const val NEWPIPE_RELEASE_API = "https://api.github.com/repos/TeamNewPipe/NewPipe/releases/latest"
     private const val EXTRACTOR_RELEASE_API = "https://api.github.com/repos/TeamNewPipe/NewPipeExtractor/releases/latest"
-    private const val EXTRACT_TIMEOUT_MS = 9_000L
-    private const val PLAYLIST_TIMEOUT_MS = 10_000L
+    private const val EXTRACT_TIMEOUT_MS = 12_000L
+    private const val PLAYLIST_TIMEOUT_MS = 12_000L
     private const val UPDATE_CHECK_TIMEOUT_MS = 6_000L
+    private const val LOG_TAG = "NewPipeYT"
+    private val PLAYLISTS_TAIL_REGEX = Regex("""/playlists/?$""", RegexOption.IGNORE_CASE)
     private const val DEFAULT_DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -122,12 +124,22 @@ object NewPipeYouTubeExtractor {
         OkHttpClient.Builder()
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(7, TimeUnit.SECONDS)
-            .writeTimeout(4, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
+    }
+
+    private fun safeWarn(msg: String, err: Throwable? = null) {
+        runCatching {
+            if (err != null) {
+                android.util.Log.w(LOG_TAG, "$msg: ${err.javaClass.simpleName}: ${err.message}")
+            } else {
+                android.util.Log.w(LOG_TAG, msg)
+            }
+        }
     }
 
     fun ensureInitialized(httpClient: OkHttpClient? = null) {
@@ -138,8 +150,9 @@ object NewPipeYouTubeExtractor {
                     Localization("zh", "TW"),
                     ContentCountry("TW")
                 )
-            }.onFailure {
+            }.onFailure { err ->
                 initialized.set(false)
+                safeWarn("NewPipe.init failed", err)
             }
         }
     }
@@ -380,6 +393,8 @@ object NewPipeYouTubeExtractor {
                     )
                     else -> null
                 }
+            }.onFailure { err ->
+                safeWarn("extractStreams failed for $videoUrl", err)
             }.getOrNull()
         }
     }
@@ -394,7 +409,10 @@ object NewPipeYouTubeExtractor {
                 ensureInitialized(httpClient)
                 val normalized = YouTubeStreamResolver.normalizeYouTubeUrl(rawUrl)
                 val lower = normalized.lowercase(Locale.ROOT)
-                val isPlaylist = lower.contains("list=") || lower.contains("/playlist")
+                val withoutQuery = normalized.substringBefore('?').substringBefore('#').trimEnd('/')
+                val isPlaylistsTab = PLAYLISTS_TAIL_REGEX.containsMatchIn(withoutQuery)
+                val isPlaylist = YouTubeStreamResolver.isSinglePlaylistUrl(normalized) ||
+                    (lower.contains("list=") && !isPlaylistsTab)
                 if (isPlaylist) {
                     val info = PlaylistInfo.getInfo(ServiceList.YouTube, normalized)
                     val items = info.relatedItems
@@ -409,26 +427,50 @@ object NewPipeYouTubeExtractor {
                     )
                 }
 
-                val channelUrl = normalized.substringBefore('?').substringBefore('#')
-                    .replace(Regex("""/(?:videos|streams|live|shorts|playlists)/?$""", RegexOption.IGNORE_CASE), "")
+                val channelUrl = YouTubeStreamResolver.stripChannelTabTail(withoutQuery)
                 val channelInfo = ChannelInfo.getInfo(ServiceList.YouTube, channelUrl)
                 val preferLive = lower.endsWith("/streams") || lower.endsWith("/live")
                 val preferredTab = if (preferLive) ChannelTabs.LIVESTREAMS else ChannelTabs.VIDEOS
-                val tabHandler = channelInfo.tabs.firstOrNull { it.contentFilters.contains(preferredTab) }
+                val primaryHandler = channelInfo.tabs.firstOrNull { it.contentFilters.contains(preferredTab) }
                     ?: channelInfo.tabs.firstOrNull { it.contentFilters.contains(ChannelTabs.VIDEOS) }
                     ?: channelInfo.tabs.firstOrNull()
+                if (primaryHandler != null) {
+                    val tabInfo = ChannelTabInfo.getInfo(ServiceList.YouTube, primaryHandler)
+                    val items = tabInfo.relatedItems
+                        .filterIsInstance<StreamInfoItem>()
+                        .take(maxItems)
+                        .mapNotNull { mapStreamItem(it) }
+                    if (items.isNotEmpty()) {
+                        return@runCatching YouTubeStreamResolver.YouTubePlaylistInfo(
+                            title = channelInfo.name?.ifBlank { null } ?: YouTubeStreamResolver.deriveFallbackTitle(normalized),
+                            sourceUrl = normalized,
+                            videos = items
+                        )
+                    }
+                }
+                // If /videos is empty or unavailable on a /playlists tab, open the first PlaylistInfoItem
+                val playlistsHandler = channelInfo.tabs.firstOrNull { it.contentFilters.contains(ChannelTabs.PLAYLISTS) }
                     ?: return@runCatching null
-                val tabInfo = ChannelTabInfo.getInfo(ServiceList.YouTube, tabHandler)
-                val items = tabInfo.relatedItems
+                val plTabInfo = ChannelTabInfo.getInfo(ServiceList.YouTube, playlistsHandler)
+                val firstPlaylist = plTabInfo.relatedItems
+                    .filterIsInstance<org.schabi.newpipe.extractor.playlist.PlaylistInfoItem>()
+                    .firstOrNull { !it.url.isNullOrBlank() }
+                    ?: return@runCatching null
+                val plInfo = PlaylistInfo.getInfo(ServiceList.YouTube, firstPlaylist.url)
+                val plItems = plInfo.relatedItems
                     .filterIsInstance<StreamInfoItem>()
                     .take(maxItems)
                     .mapNotNull { mapStreamItem(it) }
-                if (items.isEmpty()) return@runCatching null
+                if (plItems.isEmpty()) return@runCatching null
                 YouTubeStreamResolver.YouTubePlaylistInfo(
-                    title = channelInfo.name?.ifBlank { null } ?: YouTubeStreamResolver.deriveFallbackTitle(normalized),
+                    title = plInfo.name?.ifBlank { null }
+                        ?: channelInfo.name?.ifBlank { null }
+                        ?: YouTubeStreamResolver.deriveFallbackTitle(normalized),
                     sourceUrl = normalized,
-                    videos = items
+                    videos = plItems
                 )
+            }.onFailure { err ->
+                safeWarn("extractVideoList failed for $rawUrl", err)
             }.getOrNull()
         }
     }
@@ -535,6 +577,9 @@ object NewPipeYouTubeExtractor {
                 } else if (headerValues.size == 1) {
                     reqBuilder.header(headerName, headerValues[0])
                 }
+            }
+            if (headers.keys.none { it.equals("Accept-Language", ignoreCase = true) }) {
+                reqBuilder.header("Accept-Language", "en-US,en;q=0.9,zh-TW;q=0.8")
             }
 
             client.newCall(reqBuilder.build()).execute().use { resp ->

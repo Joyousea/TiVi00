@@ -954,7 +954,8 @@ class WebViewController(
                 if (nextId.isNotBlank() && nextId != prevId) return true
             }
             val isYtTabNav = isTargetYt &&
-                (targetLower.contains("/live") || targetLower.contains("/videos") || targetLower.contains("/streams")) &&
+                (targetLower.contains("/live") || targetLower.contains("/videos") ||
+                    targetLower.contains("/streams") || targetLower.contains("/playlist")) &&
                 !isPrevWatch
             if (isYtTabNav) return true
             return targetLower.contains("/live") && !prevLower.contains("/live")

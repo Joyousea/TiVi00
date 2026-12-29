@@ -1292,4 +1292,125 @@ class DualEngineAndMacroTest {
         assertEquals(123456L, com.example.player.NewPipeYouTubeExtractor.lastConfigSyncAtMs)
         assertEquals("0.27.2", com.example.player.NewPipeYouTubeExtractor.lastUpdateCheckResult?.latestExtractorVersion)
     }
+
+    @Test
+    fun authorPlaylistAndMobileUrlsResolveNewestVideoFirst() {
+        val yt = com.example.player.YouTubeStreamResolver
+
+        // 1) Desktop & mobile /videos, /playlists, /shorts, and single /playlist?list= recognition
+        assertTrue(yt.isYouTubePlaylistOrVideosUrl("https://www.youtube.com/@bbc/videos"))
+        assertTrue(yt.isYouTubePlaylistOrVideosUrl("https://m.youtube.com/@bbc/videos"))
+        assertTrue(yt.isYouTubePlaylistOrVideosUrl("https://www.youtube.com/@bbc/playlists"))
+        assertTrue(yt.isYouTubePlaylistOrVideosUrl("https://m.youtube.com/@bbc/playlists"))
+        assertTrue(yt.isYouTubePlaylistOrVideosUrl("https://www.youtube.com/@bbc/shorts"))
+        assertTrue(yt.isYouTubePlaylistOrVideosUrl("https://www.youtube.com/playlist?list=PLIiDZied8sQY"))
+
+        // 2) Mobile URL normalization preserves tab path
+        assertEquals(
+            "https://www.youtube.com/@bbc/playlists",
+            yt.normalizeYouTubeUrl("https://m.youtube.com/@bbc/playlists")
+        )
+        assertEquals(
+            "https://www.youtube.com/@bbc/videos",
+            yt.normalizeYouTubeUrl("https://m.youtube.com/@bbc/videos")
+        )
+
+        // 3) /@bbc/playlists must NOT be misclassified as single /playlist?list=...
+        assertFalse(yt.isSinglePlaylistUrl("https://www.youtube.com/@bbc/playlists"))
+        assertFalse(yt.isSinglePlaylistUrl("https://m.youtube.com/@bbc/playlists"))
+        assertTrue(yt.isSinglePlaylistUrl("https://www.youtube.com/playlist?list=PLIiDZied8sQY"))
+        assertEquals(
+            listOf("https://www.youtube.com/@bbc/videos"),
+            yt.buildChannelFallbackUrls("https://www.youtube.com/@bbc/playlists")
+        )
+        assertEquals(
+            listOf("https://m.youtube.com/@bbc/videos"),
+            yt.buildChannelFallbackUrls("https://m.youtube.com/@bbc/playlists")
+        )
+        // For /videos, never silently jump to /live or /streams
+        assertTrue(yt.buildChannelFallbackUrls("https://www.youtube.com/@bbc/videos").isEmpty())
+
+        // 4) lockupViewModel /videos HTML picks the FIRST newest video even if a live item or currentVideoEndpoint exists
+        val videosHtmlWithLiveAndTrailer = """
+            <html><head><title>BBC - YouTube</title></head><body><script>
+            var ytInitialData = {
+              "currentVideoEndpoint": {"watchEndpoint": {"videoId": "oldTrail123"}},
+              "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"richGridRenderer": {"contents": [
+                {"richItemRenderer": {"content": {"lockupViewModel": {
+                  "contentId": "AT89Kmdt3ys",
+                  "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                  "metadata": {"lockupMetadataViewModel": {"title": {"content": "Latest BBC Video"}}},
+                  "contentImage": {"thumbnailViewModel": {"overlays": [
+                    {"thumbnailBottomOverlayViewModel": {"badges": [{"thumbnailBadgeViewModel": {"text": "5:13", "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT"}}]}}
+                  ]}}
+                }}}},
+                {"richItemRenderer": {"content": {"lockupViewModel": {
+                  "contentId": "liveStrm999",
+                  "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                  "metadata": {"lockupMetadataViewModel": {"title": {"content": "BBC News 24/7 Live"}}},
+                  "contentImage": {"thumbnailViewModel": {"overlays": [
+                    {"thumbnailBottomOverlayViewModel": {"badges": [{"thumbnailBadgeViewModel": {"text": "LIVE", "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE"}}]}}
+                  ]}}
+                }}}}
+              ]}}}}]}}
+            };
+            </script></body></html>
+        """.trimIndent()
+        val pickedNewest = yt.extractVideoIdFromHtml(
+            videosHtmlWithLiveAndTrailer,
+            preferLiveOnly = false,
+            preferNewestFirst = true
+        )
+        org.junit.Assert.assertNotNull(pickedNewest)
+        assertEquals("AT89Kmdt3ys", pickedNewest?.videoId)
+
+        val parsedVideosList = yt.extractPlaylistFromHtml(
+            videosHtmlWithLiveAndTrailer,
+            "https://www.youtube.com/@bbc/videos"
+        )
+        org.junit.Assert.assertNotNull(parsedVideosList)
+        assertEquals("AT89Kmdt3ys", parsedVideosList?.videos?.firstOrNull()?.videoId)
+
+        // 5) Channel /playlists tab lockupViewModel cards extract PL... playlist IDs and are NOT treated as video IDs
+        val playlistsTabHtml = """
+            <html><head><title>BBC - YouTube</title></head><body><script>
+            var ytInitialData = {
+              "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [
+                {"itemSectionRenderer": {"contents": [{"gridRenderer": {"items": [
+                  {"lockupViewModel": {
+                    "contentId": "PLIiDZied8sQY",
+                    "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                    "metadata": {"lockupMetadataViewModel": {"title": {"content": "Blue Planet III - BBC"}}}
+                  }},
+                  {"lockupViewModel": {
+                    "contentId": "PLKBC6U2sVtOc",
+                    "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                    "metadata": {"lockupMetadataViewModel": {"title": {"content": "Ellie & Natasia - BBC"}}}
+                  }}
+                ]}}]}}
+              ]}}}}]}}
+            };
+            </script></body></html>
+        """.trimIndent()
+        assertEquals(listOf("PLIiDZied8sQY", "PLKBC6U2sVtOc"), yt.extractPlaylistIdsFromHtml(playlistsTabHtml))
+        org.junit.Assert.assertNull(yt.extractPlaylistFromHtml(playlistsTabHtml, "https://www.youtube.com/@bbc/playlists"))
+
+        // 6) Verify YouTube UserScripts redirect /playlists to /videos and handle list tab newest-first
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val raw = context.assets.open("default_scripts.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val arr = org.json.JSONArray(raw)
+        var verifiedScripts = 0
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val id = obj.optString("id")
+            if (id in setOf("builtin_youtube_live_embed", "builtin_youtu_be_live_embed")) {
+                val js = obj.getString("jsCode")
+                assertTrue(id, js.contains("isPlaylistsTab"))
+                assertTrue(id, js.contains("isListVideosTab"))
+                verifiedScripts++
+            }
+        }
+        assertEquals(2, verifiedScripts)
+    }
 }
+

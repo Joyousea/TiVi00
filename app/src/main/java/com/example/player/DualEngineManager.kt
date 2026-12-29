@@ -646,12 +646,28 @@ class DualEngineManager(
                         // Always try InnerTube native HLS/adaptive/MP4 resolution (ANDROID_VR / IOS / VISIONOS / etc.).
                         // Anonymous cookies are never sent to native clients (shouldSendCookiesToClient), and
                         // cooling-down clients are skipped in 0ms without blocking WebView fallback.
-                        val resolved = youtubeResolver.resolve(
+                        var resolved = youtubeResolver.resolve(
                             source.url,
                             maxHeight = effHeight,
                             skipInnerTube = false,
                             knownIsLive = liveHint
                         )
+                        // If a YouTube author list/playlist URL failed direct resolution, fetch its video list
+                        // (HTML + RSS + NewPipeExtractor) and resolve the latest/most recent video directly.
+                        if (resolved == null && YouTubeStreamResolver.isYouTubePlaylistOrVideosUrl(source.url)) {
+                            val listInfo = runCatching {
+                                youtubeResolver.fetchVideoList(source.url, maxItems = 20)
+                            }.getOrNull()
+                            val latestVideo = listInfo?.videos?.firstOrNull()
+                            if (latestVideo != null) {
+                                resolved = youtubeResolver.resolve(
+                                    latestVideo.watchUrl(),
+                                    maxHeight = effHeight,
+                                    skipInnerTube = false,
+                                    knownIsLive = latestVideo.isLive
+                                )
+                            }
+                        }
                         runOnMainImmediate {
                             if (sessionId != currentSessionId) return@runOnMainImmediate
                             val activeCh = currentChannel ?: return@runOnMainImmediate
@@ -664,11 +680,16 @@ class DualEngineManager(
                                 pendingYoutubeSourceIndex = sourceIndex
                                 pendingYoutubeFallbackQueue.clear()
                                 val normalized = YouTubeStreamResolver.normalizeYouTubeUrl(source.url)
-                                val mobileCandidate = normalized.replace(
+                                val pathOnly = normalized.substringBefore('?').substringBefore('#').trimEnd('/')
+                                val effectiveWebFallbackBase = if (pathOnly.endsWith("/playlists", ignoreCase = true)) {
+                                    "${YouTubeStreamResolver.stripChannelTabTail(pathOnly)}/videos"
+                                } else {
+                                    normalized
+                                }
+                                val mobileCandidate = effectiveWebFallbackBase.replace(
                                     Regex("""^https?://(?:www\.)?youtube\.com/""", RegexOption.IGNORE_CASE),
                                     "https://m.youtube.com/"
                                 )
-                                val pathOnly = source.url.substringBefore('?').substringBefore('#').trimEnd('/')
                                 val wantsStrictLive = pathOnly.endsWith("/live", ignoreCase = true) ||
                                     pathOnly.endsWith("/streams", ignoreCase = true)
                                 val startOnMobile = !source.url.contains("://m.youtube.com/", ignoreCase = true) &&
@@ -687,11 +708,11 @@ class DualEngineManager(
                                     }
                                 if (startOnMobile) {
                                     pendingYoutubeFallbackQueue.addLast(
-                                        YouTubeFallbackStage.DesktopWatch(source.url, source)
+                                        YouTubeFallbackStage.DesktopWatch(effectiveWebFallbackBase, source)
                                     )
                                 }
                                 val ignored = blacklistedSniffUrlsByPage[source.url]?.toSet().orEmpty()
-                                val initialSource = if (startOnMobile) {
+                                val initialSource = if (startOnMobile || effectiveWebFallbackBase != normalized) {
                                     source.copy(url = mobileCandidate, referer = "")
                                 } else {
                                     source
@@ -740,9 +761,9 @@ class DualEngineManager(
     ) {
         // Multi-stage fallback when native InnerTube/NewPipe stream isn't available:
         // 1) Official YouTube IFrame Player Core (android-youtube-player) for clean synced audio+video
-        // 2) Mobile m.youtube.com/watch with aligned real-device mobile UA
-        // 3) Privacy-enhanced youtube-nocookie.com/embed (ad-light, detects Error 150/101/153 fast)
-        // 4) First-party www.youtube.com/embed (preserves signed-in cookies)
+        // 2) Privacy-enhanced youtube-nocookie.com/embed (ad-light, detects Error 150/101/153 fast)
+        // 3) First-party www.youtube.com/embed (preserves signed-in cookies)
+        // 4) Mobile m.youtube.com/watch with aligned real-device mobile UA
         // 5) Desktop www.youtube.com/watch?v=...&app=desktop (last resort)
         pendingYoutubeSourceIndex = sourceIndex
         pendingYoutubeFallbackQueue.clear()
@@ -751,9 +772,6 @@ class DualEngineManager(
                 YouTubeFallbackStage.CorePlayer(resolved.videoId, source)
             )
         }
-        pendingYoutubeFallbackQueue.addLast(
-            YouTubeFallbackStage.MobileWatch(resolved.mobileWatchUrl, source)
-        )
         val noCookieEmbedHtml = YouTubeStreamResolver.buildEmbedHtmlWrapper(resolved.videoId, useNoCookie = true)
         if (noCookieEmbedHtml.isNotBlank()) {
             pendingYoutubeFallbackQueue.addLast(
@@ -766,6 +784,9 @@ class DualEngineManager(
                 YouTubeFallbackStage.EmbedHtml(resolved.videoId, firstPartyEmbedHtml, source, useNoCookie = false)
             )
         }
+        pendingYoutubeFallbackQueue.addLast(
+            YouTubeFallbackStage.MobileWatch(resolved.mobileWatchUrl, source)
+        )
         pendingYoutubeFallbackQueue.addLast(
             YouTubeFallbackStage.DesktopWatch(resolved.watchUrl, source)
         )

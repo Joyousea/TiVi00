@@ -37,8 +37,10 @@ class YouTubeCorePlayerController(
     @Volatile private var firstFrameNotified: Boolean = false
     @Volatile private var isMutedState: Boolean = false
     @Volatile private var isPausedState: Boolean = false
+    @Volatile private var mutedKickAttempted: Boolean = false
     private var youTubePlayer: YouTubePlayer? = null
     private var startupWatchdog: Runnable? = null
+    private var autoplayKickRunnable: Runnable? = null
 
     init {
         playerView.enableAutomaticInitialization = false
@@ -56,11 +58,13 @@ class YouTubeCorePlayerController(
             activeVideoId = cleanId
             firstFrameNotified = false
             isPausedState = false
+            mutedKickAttempted = false
             playerView.alpha = 1f
             playerView.visibility = View.VISIBLE
             playerView.requestLayout()
             callbacks.onLoadingStateChanged(sessionId, true)
             scheduleStartupWatchdog(sessionId)
+            scheduleAutoplayKick(sessionId, cleanId)
 
             val readyPlayer = youTubePlayer
             if (isInitialized && readyPlayer != null) {
@@ -86,6 +90,10 @@ class YouTubeCorePlayerController(
                         youTubePlayer = player
                         isInitialized = true
                         isInitializing = false
+                        if (activeSessionId == 0L) {
+                            pendingVideoId = null
+                            return
+                        }
                         val vid = pendingVideoId ?: activeVideoId ?: return
                         pendingVideoId = null
                         if (isMutedState) player.mute() else player.unMute()
@@ -101,8 +109,12 @@ class YouTubeCorePlayerController(
                         when (state) {
                             PlayerConstants.PlayerState.PLAYING -> {
                                 cancelStartupWatchdog()
+                                cancelAutoplayKick()
                                 if (!firstFrameNotified) {
                                     firstFrameNotified = true
+                                    if (!isMutedState) {
+                                        runCatching { player.unMute() }
+                                    }
                                     callbacks.onLoadingStateChanged(sid, false)
                                     callbacks.onFirstFrameRendered(sid)
                                 }
@@ -110,6 +122,11 @@ class YouTubeCorePlayerController(
                             PlayerConstants.PlayerState.BUFFERING -> {
                                 if (!firstFrameNotified) {
                                     callbacks.onLoadingStateChanged(sid, true)
+                                }
+                            }
+                            PlayerConstants.PlayerState.VIDEO_CUED -> {
+                                if (!firstFrameNotified && !isPausedState) {
+                                    runCatching { player.play() }
                                 }
                             }
                             else -> Unit
@@ -123,6 +140,7 @@ class YouTubeCorePlayerController(
                         val sid = activeSessionId
                         if (sid == 0L) return
                         cancelStartupWatchdog()
+                        cancelAutoplayKick()
                         callbacks.onLoadingStateChanged(sid, false)
                         val msg = when (error) {
                             PlayerConstants.PlayerError.VIDEO_NOT_PLAYABLE_IN_EMBEDDED_PLAYER ->
@@ -175,9 +193,11 @@ class YouTubeCorePlayerController(
     fun stopAndHide() {
         runOnMain {
             cancelStartupWatchdog()
+            cancelAutoplayKick()
             activeSessionId = 0L
             pendingVideoId = null
             firstFrameNotified = false
+            mutedKickAttempted = false
             runCatching { youTubePlayer?.pause() }
             playerView.visibility = View.GONE
         }
@@ -186,6 +206,7 @@ class YouTubeCorePlayerController(
     fun release() {
         runOnMain {
             cancelStartupWatchdog()
+            cancelAutoplayKick()
             activeSessionId = 0L
             youTubePlayer = null
             isInitialized = false
@@ -194,10 +215,32 @@ class YouTubeCorePlayerController(
         }
     }
 
+    private fun scheduleAutoplayKick(sessionId: Long, videoId: String) {
+        cancelAutoplayKick()
+        val task = Runnable {
+            if (activeSessionId != sessionId || firstFrameNotified || isPausedState || mutedKickAttempted) return@Runnable
+            val p = youTubePlayer ?: return@Runnable
+            mutedKickAttempted = true
+            runCatching {
+                p.mute()
+                p.play()
+                p.loadVideo(videoId, 0f)
+            }
+        }
+        autoplayKickRunnable = task
+        mainHandler.postDelayed(task, AUTOPLAY_KICK_MS)
+    }
+
+    private fun cancelAutoplayKick() {
+        autoplayKickRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoplayKickRunnable = null
+    }
+
     private fun scheduleStartupWatchdog(sessionId: Long) {
         cancelStartupWatchdog()
         val task = Runnable {
             if (activeSessionId != sessionId || firstFrameNotified) return@Runnable
+            cancelAutoplayKick()
             callbacks.onLoadingStateChanged(sessionId, false)
             callbacks.onStreamError(sessionId, "YouTube 核心播放器超时")
         }
@@ -215,6 +258,7 @@ class YouTubeCorePlayerController(
     }
 
     companion object {
-        private const val STARTUP_TIMEOUT_MS = 10_000L
+        private const val AUTOPLAY_KICK_MS = 2_800L
+        private const val STARTUP_TIMEOUT_MS = 7_500L
     }
 }
