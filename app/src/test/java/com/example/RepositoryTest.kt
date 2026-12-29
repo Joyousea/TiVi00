@@ -426,23 +426,45 @@ class RepositoryTest {
 
         val channels = repo.getChannelsSnapshot()
         assertEquals(channels.map { it.name }.distinct().size, channels.size)
-        assertTrue(channels.all { ch -> ch.sources.map { it.engine }.distinct().size == 1 })
+        // Non-news groups keep homogeneous engine lines; merged news channels intentionally retain both EXO + WEB valid lines.
+        assertTrue(channels.filter { it.group != Repository.GROUP_NEWS }.all { ch -> ch.sources.map { it.engine }.distinct().size == 1 })
 
         val news = channels.filter { it.group == Repository.GROUP_NEWS }
         val kids = channels.filter { it.group == Repository.GROUP_KIDS }
         assertTrue("Expected news channels", news.size >= 15)
         assertTrue("Expected kids channels", kids.size >= 15)
 
-        assertNotNull(news.firstOrNull {
-            it.name == "半岛电视台 Al Jazeera" &&
-                it.sources.first().engine == EngineType.EXO &&
-                it.sources.first().referer == "https://www.aljazeera.com/"
-        })
-        assertNotNull(news.firstOrNull { it.name == "德国之声 DW English" && it.sources.size >= 2 })
-        assertNotNull(news.firstOrNull { it.name == "法兰西24 France 24" && it.sources.first().engine == EngineType.EXO })
+        val alJazeera = news.firstOrNull { it.name == "半岛电视台 Al Jazeera" }
+        assertNotNull(alJazeera)
+        assertEquals(EngineType.EXO, alJazeera!!.sources.first().engine)
+        assertEquals("https://www.aljazeera.com/", alJazeera.sources.first().referer)
+        assertTrue("Merged Al Jazeera should retain YT backup", alJazeera.sources.any { it.engine == EngineType.WEB })
+
+        val dw = news.firstOrNull { it.name == "德国之声 DW English" }
+        assertNotNull(dw)
+        assertTrue(dw!!.sources.any { it.engine == EngineType.EXO })
+        assertTrue(dw.sources.any { it.engine == EngineType.WEB })
+
+        val f24 = news.firstOrNull { it.name == "法兰西24 France 24" }
+        assertNotNull(f24)
+        assertEquals(EngineType.EXO, f24!!.sources.first().engine)
+        assertTrue(f24.sources.any { it.engine == EngineType.WEB })
+
+        val ttv = news.firstOrNull { it.name == "台视新闻 TTV News" }
+        assertNotNull(ttv)
+        assertTrue(ttv!!.sources.any { it.engine == EngineType.EXO })
+        assertTrue(ttv.sources.any { it.engine == EngineType.WEB })
+
+        val bbc = news.firstOrNull { it.name == "BBC News 国际" }
+        assertNotNull(bbc)
+        assertTrue(bbc!!.sources.any { it.engine == EngineType.EXO })
+        assertTrue(bbc.sources.any { it.engine == EngineType.WEB })
+
+        assertTrue("Duplicate YT news rows should be merged", news.none { it.name.contains("BBC News Live（YT）") })
+        assertTrue("Duplicate YT news rows should be merged", news.none { it.name.contains("Al Jazeera Live（YT）") })
+        assertTrue("Duplicate direct news rows should be merged", news.none { it.name == "台视新闻（直连）" })
         assertNotNull(news.firstOrNull { it.name == "无綫新闻 TVB News" && it.sources.first().engine == EngineType.WEB })
         assertNotNull(news.firstOrNull { it.name == "有线新闻 HOY 76" && it.sources.first().engine == EngineType.WEB })
-        assertNotNull(news.firstOrNull { it.name == "台视新闻 TTV News" && it.sources.size >= 2 })
 
         assertNotNull(kids.firstOrNull { it.name == "Cartoon Network Asia 卡通频道" && it.sources.first().engine == EngineType.EXO })
         assertNotNull(kids.firstOrNull { it.name == "MeTV Toons 经典卡通" && it.sources.first().engine == EngineType.EXO })
@@ -455,7 +477,6 @@ class RepositoryTest {
         assertNotNull(kids.firstOrNull { it.name == "东森幼幼 YOYO TV" && it.sources.first().engine == EngineType.WEB })
         assertNotNull(kids.firstOrNull { it.name == "宝宝巴士 BabyBus" && it.sources.first().engine == EngineType.WEB })
 
-        assertNotNull(news.firstOrNull { it.name == "TVB 无线新闻（直连）" && it.sources.first().engine == EngineType.EXO && it.sources.size >= 2 })
         val intl = channels.filter { it.group == Repository.GROUP_INTERNATIONAL }
         assertNotNull(intl.firstOrNull { it.name == "Discovery 探索频道" && it.sources.size >= 3 && it.sources.all { s -> s.engine == EngineType.EXO } })
         assertNotNull(intl.firstOrNull { it.name == "国家地理 National Geographic" && it.sources.size >= 3 && it.sources.all { s -> s.engine == EngineType.EXO } })
@@ -474,7 +495,13 @@ class RepositoryTest {
             "@FRANCE24English/live",
             "@DreamWorksTV/live",
             "@PeacockKids/live",
-            "@DreamWorksJR/live"
+            "@DreamWorksJR/live",
+            "NgpfFUWr7Z0",
+            "wRdG0h6Y6xo",
+            "@MoonbugKids/",
+            "61.221.215.25:8800/hls/9/index.m3u8",
+            "edge02.cdn.omxx.net/live/en/us/unit/cartoon_network/index.m3u8",
+            "edge02.cdn.omxx.net/live/en/us/unit/disney_channel/index.m3u8"
         )
         (news + kids).forEach { ch ->
             ch.sources.forEach { src ->
@@ -533,13 +560,13 @@ class RepositoryTest {
             assertTrue(channels.any { it.name == "BBC Earth" })
             assertTrue(channels.any { it.name == "BBC Lifestyle 家居园艺" })
             assertTrue(channels.any { it.name == "History Channel 历史频道" })
-            assertTrue(channels.any { it.name == "TVB 无线新闻（直连）" })
+            assertTrue(channels.any { it.name == "BBC News 国际" && it.sources.any { s -> s.engine == EngineType.EXO } && it.sources.any { s -> s.engine == EngineType.WEB } })
             assertTrue(channels.any { it.name == "PBS Kids" && it.sources.size >= 3 })
             assertTrue(channels.any { it.name == "RTHK 31（高清直连）" })
             assertTrue(channels.any { it.name == "河北4K" })
             assertEquals(80, channels.count { it.group == Repository.OFFICIAL_WEB_GROUP })
             assertEquals(channels.map { it.name }.distinct().size, channels.size)
-            assertTrue(channels.all { ch -> ch.sources.map { it.engine }.distinct().size == 1 })
+            assertTrue(channels.filter { it.group != Repository.GROUP_NEWS }.all { ch -> ch.sources.map { it.engine }.distinct().size == 1 })
         } finally {
             server.stop(0)
         }

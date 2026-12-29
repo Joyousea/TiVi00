@@ -2,12 +2,12 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true">
         <inset
-            android:insetBottom="6dp"
-            android:insetTop="6dp">
+            android:insetBottom="4dp"
+            android:insetTop="4dp">
             <shape android:shape="rectangle">
                 <gradient
                     android:angle="270"
-                    android:endColor="#F2F2F2F7"
+                    android:endColor="#F2F4F8FF"
                     android:startColor="#FFFFFFFF"
                     android:type="linear" />
                 <corners android:radius="999dp" />
@@ -16,28 +16,28 @@
     </item>
     <item android:state_pressed="true">
         <inset
-            android:insetBottom="6dp"
-            android:insetTop="6dp">
+            android:insetBottom="4dp"
+            android:insetTop="4dp">
             <shape android:shape="rectangle">
-                <solid android:color="#47FFFFFF" />
+                <solid android:color="#4DFFFFFF" />
                 <corners android:radius="999dp" />
             </shape>
         </inset>
     </item>
     <item>
         <inset
-            android:insetBottom="6dp"
-            android:insetTop="6dp">
+            android:insetBottom="4dp"
+            android:insetTop="4dp">
             <shape android:shape="rectangle">
                 <gradient
                     android:angle="270"
-                    android:endColor="#1AFFFFFF"
-                    android:startColor="#30FFFFFF"
+                    android:endColor="#1DFFFFFF"
+                    android:startColor="#34FFFFFF"
                     android:type="linear" />
                 <corners android:radius="999dp" />
                 <stroke
                     android:width="0.75dp"
-                    android:color="#38FFFFFF" />
+                    android:color="#42FFFFFF" />
             </shape>
         </inset>
     </item>

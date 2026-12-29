@@ -2,15 +2,15 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_margin="4dp"
+    android:layout_margin="3dp"
     android:background="@drawable/bg_aptv_card"
     android:clickable="true"
     android:focusable="true"
-    android:minHeight="104dp"
+    android:minHeight="86dp"
     android:nextFocusLeft="@+id/rvGroups"
     android:orientation="vertical"
-    android:paddingHorizontal="12dp"
-    android:paddingVertical="11dp">
+    android:paddingHorizontal="10dp"
+    android:paddingVertical="8dp">
 
     <!-- Top Row: Squircle Logo + Status/Number Pill -->
     <LinearLayout

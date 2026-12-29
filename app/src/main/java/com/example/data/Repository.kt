@@ -227,6 +227,7 @@ class Repository private constructor(private val appContext: Context) {
             mergeMissingBuiltinIptvChannelsLocked(defaultIptv)
             mergeMissingBuiltinDefaultM3uChannelsLocked(allowEmptySubscriptionBase = true)
             pruneDeadNewsKidsSourcesLocked()
+            mergeDuplicateNewsChannelsLocked()
 
             val sorted = sortChannelsByGroupPriority(channelsCache)
             channelsCache.clear()
@@ -590,6 +591,7 @@ class Repository private constructor(private val appContext: Context) {
                 channelsCache.addAll(updatedSub + custom)
                 mergeMissingBuiltinDefaultM3uChannelsLocked()
                 pruneDeadNewsKidsSourcesLocked()
+                mergeDuplicateNewsChannelsLocked()
                 val sorted = sortChannelsByGroupPriority(channelsCache)
                 channelsCache.clear()
                 channelsCache.addAll(sorted)
@@ -828,6 +830,7 @@ class Repository private constructor(private val appContext: Context) {
             if (mergeMissingBuiltinIptvChannelsLocked(defaultIptv)) channelsDirty = true
             if (mergeMissingBuiltinDefaultM3uChannelsLocked()) channelsDirty = true
             if (pruneDeadNewsKidsSourcesLocked()) channelsDirty = true
+            if (mergeDuplicateNewsChannelsLocked()) channelsDirty = true
         } else { channelsCache.addAll(buildDefaultChannelsFromAssets(defaultWeb, defaultExtraWeb, defaultIptv)); channelsDirty = true }
         val sorted = sortChannelsByGroupPriority(channelsCache)
         if (sorted.map { it.id } != channelsCache.map { it.id }) { channelsCache.clear(); channelsCache.addAll(sorted); channelsDirty = true }
@@ -981,9 +984,13 @@ class Repository private constructor(private val appContext: Context) {
         if (defaults.isEmpty()) return false
         var changed = false
         val webIndex = HashMap<String, Int>()
+        val newsCanonicalIndex = HashMap<String, Int>()
         channelsCache.forEachIndexed { i, ch ->
             if (ch.sources.isNotEmpty() && ch.sources.all { it.engine == EngineType.WEB }) {
                 webIndex[normalizeChannelMatchKey(ch.name)] = i
+            }
+            if (ch.group == GROUP_NEWS) {
+                canonicalNewsChannelName(ch.name)?.let { newsCanonicalIndex[it] = i }
             }
         }
         for (incoming in defaults) {
@@ -991,10 +998,13 @@ class Repository private constructor(private val appContext: Context) {
             val visibleSources = incoming.sources.filterNot { isSourceDismissedLocked(incoming.name, it.url) }
             if (visibleSources.isEmpty()) continue
             val key = normalizeChannelMatchKey(incoming.name)
-            val idx = webIndex[key]
+            val newsCanon = if (incoming.group == GROUP_NEWS) canonicalNewsChannelName(incoming.name) else null
+            val idx = (if (newsCanon != null) newsCanonicalIndex[newsCanon] else null) ?: webIndex[key]
             if (idx == null) {
                 channelsCache.add(incoming.deepCopy().copy(sources = visibleSources.map { it.copy() }.toMutableList()))
-                webIndex[key] = channelsCache.lastIndex
+                val newIdx = channelsCache.lastIndex
+                webIndex[key] = newIdx
+                if (newsCanon != null) newsCanonicalIndex[newsCanon] = newIdx
                 changed = true
             } else {
                 val existing = channelsCache[idx]
@@ -1017,9 +1027,13 @@ class Repository private constructor(private val appContext: Context) {
         if (builtinGroups.isEmpty()) return false
         var changed = false
         val nameIndex = HashMap<String, Int>()
+        val newsCanonicalIndex = HashMap<String, Int>()
         channelsCache.forEachIndexed { i, ch ->
             if (ch.sources.isNotEmpty() && ch.sources.all { it.engine == EngineType.EXO }) {
                 nameIndex[normalizeChannelMatchKey(ch.name)] = i
+            }
+            if (ch.group == GROUP_NEWS) {
+                canonicalNewsChannelName(ch.name)?.let { newsCanonicalIndex[it] = i }
             }
         }
         for (incoming in builtinGroups) {
@@ -1027,10 +1041,13 @@ class Repository private constructor(private val appContext: Context) {
             val visibleSources = incoming.sources.filterNot { isSourceDismissedLocked(incoming.name, it.url) }
             if (visibleSources.isEmpty()) continue
             val key = normalizeChannelMatchKey(incoming.name)
-            val idx = nameIndex[key]
+            val newsCanon = if (incoming.group == GROUP_NEWS) canonicalNewsChannelName(incoming.name) else null
+            val idx = (if (newsCanon != null) newsCanonicalIndex[newsCanon] else null) ?: nameIndex[key]
             if (idx == null) {
                 channelsCache.add(incoming.deepCopy().copy(sources = visibleSources.map { it.copy() }.toMutableList()))
-                nameIndex[key] = channelsCache.lastIndex
+                val newIdx = channelsCache.lastIndex
+                nameIndex[key] = newIdx
+                if (newsCanon != null) newsCanonicalIndex[newsCanon] = newIdx
                 changed = true
             } else {
                 val existing = channelsCache[idx]
@@ -1040,6 +1057,15 @@ class Repository private constructor(private val appContext: Context) {
                     changed = true
                 }
             }
+        }
+        return changed
+    }
+
+    private fun mergeDuplicateNewsChannelsLocked(): Boolean {
+        val (merged, changed) = mergeDuplicateNewsChannels(channelsCache)
+        if (changed) {
+            channelsCache.clear()
+            channelsCache.addAll(merged)
         }
         return changed
     }
@@ -1110,7 +1136,8 @@ class Repository private constructor(private val appContext: Context) {
 
     private fun buildDefaultChannelsFromAssets(defaultWeb: List<Channel>, defaultExtraWeb: List<Channel>, defaultIptv: List<Channel>): List<Channel> {
         val m3u = runCatching { parseM3u(appContext.assets.open(DEFAULT_M3U_ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }, SourceType.SUBSCRIPTION) }.getOrDefault(emptyList())
-        return sortChannelsByGroupPriority(deduplicateWithinEngine(m3u) + deduplicateWithinEngine(defaultWeb) + deduplicateWithinEngine(defaultExtraWeb) + deduplicateWithinEngine(defaultIptv))
+        val combined = deduplicateWithinEngine(m3u) + deduplicateWithinEngine(defaultWeb) + deduplicateWithinEngine(defaultExtraWeb) + deduplicateWithinEngine(defaultIptv)
+        return sortChannelsByGroupPriority(mergeDuplicateNewsChannels(combined).first)
     }
 
     private fun deduplicateWithinEngine(channels: List<Channel>): List<Channel> {
@@ -1200,14 +1227,117 @@ class Repository private constructor(private val appContext: Context) {
             "youtube.com/@mlive-tw/live",
             "youtube.com/@TTVLIVE/live",
             "youtube.com/watch?v=MZhMxKNtOnA",
-            "youtube.com/watch?v=QpAJGpK2OU0"
+            "youtube.com/watch?v=QpAJGpK2OU0",
+            "youtube.com/watch?v=NgpfFUWr7Z0",
+            "youtube.com/watch?v=wRdG0h6Y6xo",
+            "youtube.com/@MoonbugKids/",
+            "61.221.215.25:8800/hls/9/index.m3u8",
+            "edge02.cdn.omxx.net/live/en/us/unit/cartoon_network/index.m3u8",
+            "edge02.cdn.omxx.net/live/en/us/unit/disney_channel/index.m3u8"
         )
         private val RETIRED_EMPTY_KIDS_CHANNEL_NAMES = setOf(
             "梦工厂动画（直连）",
             "PBS Retro 经典动画",
             "Peacock Kids 梦工厂精选",
-            "DreamWorks JR 梦工厂幼儿"
+            "DreamWorks JR 梦工厂幼儿",
+            "Disney Channel 迪士尼"
         )
+        private val NEWS_DUPLICATE_CANONICAL_NAMES: Map<String, String> = mapOf(
+            "半岛电视台aljazeera" to "半岛电视台 Al Jazeera",
+            "aljazeeralive（yt）" to "半岛电视台 Al Jazeera",
+            "aljazeeralive(yt)" to "半岛电视台 Al Jazeera",
+            "德国之声dwenglish" to "德国之声 DW English",
+            "dwnewslive（yt）" to "德国之声 DW English",
+            "dwnewslive(yt)" to "德国之声 DW English",
+            "法兰西24france24" to "法兰西24 France 24",
+            "france24live（yt）" to "法兰西24 France 24",
+            "france24live(yt)" to "法兰西24 France 24",
+            "欧洲新闻euronews" to "欧洲新闻 Euronews",
+            "euronewslive（yt）" to "欧洲新闻 Euronews",
+            "euronewslive(yt)" to "欧洲新闻 Euronews",
+            "彭博财经bloomberg" to "彭博财经 Bloomberg",
+            "bloombergtv财经（yt）" to "彭博财经 Bloomberg",
+            "bloombergtv财经(yt)" to "彭博财经 Bloomberg",
+            "abcnewslive" to "ABC News Live",
+            "abcnewslive（yt）" to "ABC News Live",
+            "abcnewslive(yt)" to "ABC News Live",
+            "cbsnews24/7" to "CBS News 24/7",
+            "cbsnewslive（yt）" to "CBS News 24/7",
+            "cbsnewslive(yt)" to "CBS News 24/7",
+            "nbcnewsnow" to "NBC News NOW",
+            "nbcnewslive（yt）" to "NBC News NOW",
+            "nbcnewslive(yt)" to "NBC News NOW",
+            "bbcnews国际" to "BBC News 国际",
+            "bbcnewslive（yt）" to "BBC News 国际",
+            "bbcnewslive(yt)" to "BBC News 国际",
+            "skynews天空新闻" to "Sky News 天空新闻",
+            "skynewslive（yt）" to "Sky News 天空新闻",
+            "skynewslive(yt)" to "Sky News 天空新闻",
+            "nhkworldjapan国际" to "NHK World-Japan 国际",
+            "nhkworld（yt）" to "NHK World-Japan 国际",
+            "nhkworld(yt)" to "NHK World-Japan 国际",
+            "cna新加坡新闻" to "CNA 新加坡新闻",
+            "cna新加坡新闻（yt）" to "CNA 新加坡新闻",
+            "cna新加坡新闻(yt)" to "CNA 新加坡新闻",
+            "台视新闻（直连）" to "台视新闻 TTV News",
+            "台视新闻(直连)" to "台视新闻 TTV News",
+            "台视新闻ttvnews" to "台视新闻 TTV News"
+        )
+
+        fun canonicalNewsChannelName(name: String): String? =
+            NEWS_DUPLICATE_CANONICAL_NAMES[normalizeChannelMatchKey(name)]
+
+        /**
+         * Merges duplicate channels inside [GROUP_NEWS] while preserving every distinct valid source.
+         * Direct HLS ([EngineType.EXO]) sources are ordered first for instant startup, followed by
+         * official YouTube/Web ([EngineType.WEB]) backup lines.
+         */
+        fun mergeDuplicateNewsChannels(channels: List<Channel>): Pair<List<Channel>, Boolean> {
+            val out = ArrayList<Channel>(channels.size)
+            val newsIndexByCanonical = HashMap<String, Int>()
+            var changed = false
+            for (ch in channels) {
+                val canonical = if (ch.group == GROUP_NEWS) canonicalNewsChannelName(ch.name) else null
+                if (canonical == null) {
+                    out.add(ch)
+                    continue
+                }
+                val existingIdx = newsIndexByCanonical[canonical]
+                if (existingIdx == null) {
+                    val normalizedSources = orderMergedNewsSources(ch.sources)
+                    val didChange = ch.name != canonical || normalizedSources.map { it.url } != ch.sources.map { it.url }
+                    if (didChange) changed = true
+                    newsIndexByCanonical[canonical] = out.size
+                    out.add(ch.copy(name = canonical, sources = normalizedSources))
+                } else {
+                    changed = true
+                    val existing = out[existingIdx]
+                    val combined = orderMergedNewsSources(existing.sources + ch.sources)
+                    val mergedType = if (existing.sourceType == SourceType.CUSTOM || ch.sourceType == SourceType.CUSTOM) {
+                        SourceType.CUSTOM
+                    } else {
+                        existing.sourceType
+                    }
+                    out[existingIdx] = existing.copy(
+                        name = canonical,
+                        logo = existing.logo.ifBlank { ch.logo },
+                        tvgId = existing.tvgId.ifBlank { ch.tvgId },
+                        sources = combined,
+                        sourceType = mergedType
+                    )
+                }
+            }
+            return out to changed
+        }
+
+        private fun orderMergedNewsSources(sources: List<StreamSource>): MutableList<StreamSource> {
+            val deduped = deduplicateSourcesByUrl(sources)
+            val exoFirst = deduped.filter { it.engine == EngineType.EXO }
+            val others = deduped.filter { it.engine != EngineType.EXO }
+            return (exoFirst + others).mapIndexed { idx, src ->
+                src.copy(label = "线路${idx + 1}")
+            }.toMutableList()
+        }
         const val GROUP_CCTV = "央视"; const val GROUP_SATELLITE = "卫视"; const val GROUP_DIGITAL = "数字"
         const val DEFAULT_STREAM_GROUP = "默认频道"; const val DEFAULT_WEB_GROUP = "网页直播"; const val DEFAULT_AUTO_REFRESH_MINUTES = 360
         private val BUILTIN_IPTV_GROUPS = setOf(GROUP_CCTV, GROUP_SATELLITE, GROUP_DIGITAL)

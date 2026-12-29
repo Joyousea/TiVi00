@@ -3030,8 +3030,8 @@ class MainActivity : AppCompatActivity() {
 
         val manageW = MobileGestureMath.computeDialogCardWidthPx(
             windowWidthPx = w,
-            maxDp = if (tablet) 690f else 620f,
-            ratio = 0.94f,
+            maxDp = if (tablet) 840f else 760f,
+            ratio = 0.96f,
             density = density
         )
         binding.manageDialogCard.layoutParams?.let { lp ->
@@ -3080,7 +3080,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val osdW = minOf(dpToPx(if (tablet) 360f else 312f).toInt(), (w * 0.56f).toInt())
+        val osdW = minOf(dpToPx(if (tablet) 288f else 252f).toInt(), (w * 0.46f).toInt())
         binding.osdContainer.layoutParams?.let { lp ->
             if (lp.width != osdW) {
                 lp.width = osdW
@@ -3706,10 +3706,10 @@ class MainActivity : AppCompatActivity() {
     private fun updateManageSleepTimerUi() {
         val remainingMs = (sleepTimerEndElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
         binding.tvManageSleepStatus.text = if (sleepTimerMinutes <= 0 || remainingMs <= 0L) {
-            "未开启"
+            "定时"
         } else {
             val remainMin = ((remainingMs + 59_999L) / 60_000L).coerceAtLeast(1L)
-            "约 ${remainMin} 分钟后暂停"
+            "${remainMin}m"
         }
         val activeChoice = if (sleepTimerEndElapsedMs > SystemClock.elapsedRealtime()) sleepTimerMinutes else 0
         listOf(
@@ -4066,8 +4066,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showOsd(channel: Channel, globalIndex: Int, sourceIndex: Int, engineType: EngineType, notice: String? = null) {
         if (isCurrentlyInPip()) return
-        val osdMaxDp = if (isTabletDevice()) 360f else 312f
-        binding.osdContainer.layoutParams.width = minOf(dpToPx(osdMaxDp).toInt(), (windowWidthPx() * 0.56f).toInt())
+        val osdMaxDp = if (isTabletDevice()) 288f else 252f
+        binding.osdContainer.layoutParams.width = minOf(dpToPx(osdMaxDp).toInt(), (windowWidthPx() * 0.46f).toInt())
         val total = channel.sources.size.coerceAtLeast(1)
         val idx = sourceIndex.coerceIn(0, total - 1)
         binding.tvOsdClock.text = clockFormat.format(Date())

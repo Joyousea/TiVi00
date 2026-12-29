@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Apple Liquid Frost Focus Pill -->
+    <!-- Apple iOS/macOS 27.3.1 Liquid Frost Focus Pill -->
     <item android:state_focused="true">
         <shape android:shape="rectangle">
             <gradient
@@ -8,7 +8,7 @@
                 android:endColor="#F0F4FAFF"
                 android:startColor="#FFFFFFFF"
                 android:type="linear" />
-            <corners android:radius="16dp" />
+            <corners android:radius="14dp" />
             <stroke
                 android:width="1dp"
                 android:color="#FFFFFFFF" />
@@ -16,30 +16,30 @@
     </item>
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
-            <solid android:color="#3DFFFFFF" />
-            <corners android:radius="16dp" />
+            <solid android:color="#42FFFFFF" />
+            <corners android:radius="14dp" />
             <stroke
                 android:width="0.75dp"
-                android:color="#66FFFFFF" />
+                android:color="#73FFFFFF" />
         </shape>
     </item>
     <item android:state_selected="true">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:endColor="#260A84FF"
-                android:startColor="#33FFFFFF"
+                android:endColor="#2E0A84FF"
+                android:startColor="#3AFFFFFF"
                 android:type="linear" />
-            <corners android:radius="16dp" />
+            <corners android:radius="14dp" />
             <stroke
                 android:width="0.85dp"
-                android:color="#6640A9FF" />
+                android:color="#8040A9FF" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
             <solid android:color="@android:color/transparent" />
-            <corners android:radius="16dp" />
+            <corners android:radius="14dp" />
         </shape>
     </item>
 </selector>

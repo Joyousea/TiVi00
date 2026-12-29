@@ -1566,7 +1566,6 @@ class DualEngineManager(
             "HvZt-nh9sGg" to "@france24_en",
             "53SxFKpbKDE" to "@skynews",
             "KQhNZQ_Uag8" to "@abcnews",
-            "NgpfFUWr7Z0" to "@nbcnews",
             "IimtbuqYIE8" to "@nhkworldjapan",
             "-PWMxjBgr0k" to "@channelnewsasia",
             "pykpO5kQJ98" to "@euronews",
@@ -1574,11 +1573,12 @@ class DualEngineManager(
             "m_dhMSvUCIc" to "@tvbsnews01",
             "9iRAqBMakXY" to "@ttv_news",
             "EUngFYh2qME" to "@nickjr",
+            "fbAJ-UHxow4" to "@pbskids",
             "JVJR4MabEeI" to "@pbskids",
             "c7oV1a8R2MY" to "@pbskids",
-            "wRdG0h6Y6xo" to "@supersimplesongs",
-            "ZbcQoqn0ByQ" to "@peppapigofficial",
-            "KQDZohhDVJU" to "@peppapigofficial"
+            "EdgnO_927Sc" to "@supersimplesongs",
+            "hXQl5XYv5yw" to "@peppapigofficial",
+            "mNjkcao2Auw" to "@peppapigofficial"
         )
 
         private val YOUTUBE_DIRECT_HLS_FALLBACKS: Map<String, DirectHlsFallback> = mapOf(

@@ -16,7 +16,7 @@ France 24 Live（YT）,https://www.youtube.com/watch?v=HvZt-nh9sGg#https://www.y
 Sky News Live（YT）,https://www.youtube.com/watch?v=53SxFKpbKDE#https://www.youtube.com/@SkyNews/streams#https://www.youtube.com/@SkyNews/live
 ABC News Live（YT）,https://www.youtube.com/watch?v=KQhNZQ_Uag8#https://www.youtube.com/@ABCNews/streams#https://www.youtube.com/@ABCNews/live
 CBS News Live（YT）,https://www.youtube.com/@CBSNews/streams#https://www.youtube.com/@CBSNews/live
-NBC News Live（YT）,https://www.youtube.com/watch?v=NgpfFUWr7Z0#https://www.youtube.com/@NBCNews/streams#https://www.youtube.com/@NBCNews/live
+NBC News Live（YT）,https://www.youtube.com/@NBCNews/streams#https://www.youtube.com/@NBCNews/live
 NHK World（YT）,https://www.youtube.com/watch?v=IimtbuqYIE8#https://www.youtube.com/@NHKWorldJapan/streams#https://www.youtube.com/@NHKWorldJapan/live
 CNA 新加坡新闻（YT）,https://www.youtube.com/watch?v=-PWMxjBgr0k#https://www.youtube.com/@channelnewsasia/streams#https://www.youtube.com/@channelnewsasia/live
 Euronews Live（YT）,https://www.youtube.com/watch?v=pykpO5kQJ98#https://www.youtube.com/@euronews/streams#https://www.youtube.com/@euronews/live
@@ -27,13 +27,13 @@ Universal Kids 环球儿童,https://www.youtube.com/watch?v=x6QB6zi3qhU#https://
 Nick Jr. 幼儿频道（YT）,https://www.youtube.com/watch?v=EUngFYh2qME#https://www.youtube.com/@NickJr/streams#https://www.youtube.com/@NickJr/live
 Cartoon Network（YT）,https://www.youtube.com/@CartoonNetwork/streams#https://www.youtube.com/@CartoonNetwork/live
 Nickelodeon（YT）,https://www.youtube.com/@Nickelodeon/streams#https://www.youtube.com/@Nickelodeon/live
-PBS Kids（YT）,https://www.youtube.com/watch?v=JVJR4MabEeI#https://www.youtube.com/watch?v=c7oV1a8R2MY#https://www.youtube.com/@PBSKIDS/streams#https://www.youtube.com/@PBSKIDS/live
+PBS Kids（YT）,https://www.youtube.com/watch?v=fbAJ-UHxow4#https://www.youtube.com/watch?v=JVJR4MabEeI#https://www.youtube.com/watch?v=c7oV1a8R2MY#https://www.youtube.com/@PBSKIDS/streams#https://www.youtube.com/@PBSKIDS/live
 东森幼幼 YOYO TV,https://www.youtube.com/watch?v=G1dTRxyQoiY#https://www.youtube.com/@yoyotvebc/streams#https://www.youtube.com/@yoyotvebc/live
 MOMO 亲子台,https://www.youtube.com/watch?v=cnxRAfxwWqo#https://www.youtube.com/watch?v=8s6WrYhHPKA#https://www.youtube.com/@momokidsYT/streams#https://www.youtube.com/@momokidsYT/live
 巧虎官方频道,https://www.youtube.com/@BenesseTaiwan/streams#https://www.youtube.com/@BenesseTaiwan/live
-宝宝巴士 BabyBus,https://www.youtube.com/watch?v=Y94z3s1peU8#https://www.youtube.com/@BabyBusTC/streams#https://www.youtube.com/watch?v=Wcj6PTc0PjY#https://www.youtube.com/@babybus/streams
-Moonbug Kids（YT）,https://www.youtube.com/@MoonbugKids/streams#https://www.youtube.com/@MoonbugKids/live
-Super Simple Songs 儿歌,https://www.youtube.com/watch?v=wRdG0h6Y6xo#https://www.youtube.com/@SuperSimpleSongs/streams#https://www.youtube.com/@SuperSimpleSongs/live
+宝宝巴士 BabyBus,https://www.youtube.com/watch?v=Y94z3s1peU8#https://www.youtube.com/@BabyBusTC/streams#https://www.youtube.com/watch?v=Wcj6PTc0PjY#https://www.youtube.com/watch?v=uKqMc7CMUjk#https://www.youtube.com/@babybus/streams
+Moonbug Kids（YT）,https://www.youtube.com/@MoonbugKids_AfterSchoolClub/streams#https://www.youtube.com/@MoonbugKids_AfterSchoolClub/live
+Super Simple Songs 儿歌,https://www.youtube.com/watch?v=EdgnO_927Sc#https://www.youtube.com/@SuperSimpleSongs/streams#https://www.youtube.com/@SuperSimpleSongs/live
 CoComelon 儿歌（YT）,https://www.youtube.com/@CoComelon/streams#https://www.youtube.com/@CoComelon/live
-Peppa Pig 小猪佩奇（YT）,https://www.youtube.com/watch?v=ZbcQoqn0ByQ#https://www.youtube.com/watch?v=KQDZohhDVJU#https://www.youtube.com/@PeppaPigOfficial/streams#https://www.youtube.com/@PeppaPigOfficial/live
+Peppa Pig 小猪佩奇（YT）,https://www.youtube.com/watch?v=hXQl5XYv5yw#https://www.youtube.com/watch?v=mNjkcao2Auw#https://www.youtube.com/@PeppaPigOfficial/streams#https://www.youtube.com/@PeppaPigOfficial/live
 Bluey 布鲁伊（YT）,https://www.youtube.com/watch?v=RHUauMcYlX0#https://www.youtube.com/watch?v=djmGXGbfD6I#https://www.youtube.com/@BlueyOfficialChannel/streams#https://www.youtube.com/@BlueyOfficialChannel/live

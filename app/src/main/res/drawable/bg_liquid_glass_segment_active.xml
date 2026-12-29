@@ -2,13 +2,13 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true">
         <inset
-            android:insetBottom="5dp"
-            android:insetTop="5dp">
+            android:insetBottom="4dp"
+            android:insetTop="4dp">
             <shape android:shape="rectangle">
                 <gradient
                     android:angle="270"
-                    android:endColor="#E60071E3"
-                    android:startColor="#FF40A9FF"
+                    android:endColor="#EB0071E3"
+                    android:startColor="#FF48B0FF"
                     android:type="linear" />
                 <corners android:radius="999dp" />
                 <stroke
@@ -19,28 +19,28 @@
     </item>
     <item android:state_pressed="true">
         <inset
-            android:insetBottom="5dp"
-            android:insetTop="5dp">
+            android:insetBottom="4dp"
+            android:insetTop="4dp">
             <shape android:shape="rectangle">
-                <solid android:color="#CC0066CC" />
+                <solid android:color="#D60066CC" />
                 <corners android:radius="999dp" />
             </shape>
         </inset>
     </item>
     <item>
         <inset
-            android:insetBottom="5dp"
-            android:insetTop="5dp">
+            android:insetBottom="4dp"
+            android:insetTop="4dp">
             <shape android:shape="rectangle">
                 <gradient
                     android:angle="270"
-                    android:endColor="#D90071E3"
-                    android:startColor="#EE38A0FF"
+                    android:endColor="#DF0071E3"
+                    android:startColor="#F23CA6FF"
                     android:type="linear" />
                 <corners android:radius="999dp" />
                 <stroke
                     android:width="0.75dp"
-                    android:color="#73FFFFFF" />
+                    android:color="#80FFFFFF" />
             </shape>
         </inset>
     </item>

@@ -2,49 +2,49 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginBottom="5dp"
+    android:layout_marginBottom="3dp"
     android:background="@drawable/bg_focus_item"
     android:clickable="true"
     android:focusable="true"
     android:gravity="center_vertical"
-    android:minHeight="64dp"
+    android:minHeight="52dp"
     android:nextFocusLeft="@+id/rvGroups"
     android:orientation="horizontal"
-    android:paddingStart="8dp"
-    android:paddingEnd="14dp"
-    android:paddingVertical="9dp">
+    android:paddingStart="7dp"
+    android:paddingEnd="11dp"
+    android:paddingVertical="6dp">
 
     <View
         android:id="@+id/activeIndicator"
         android:layout_width="3dp"
-        android:layout_height="30dp"
-        android:layout_marginEnd="7dp"
+        android:layout_height="24dp"
+        android:layout_marginEnd="6dp"
         android:background="@drawable/bg_active_indicator"
         android:visibility="invisible" />
 
     <TextView
         android:id="@+id/tvChannelNumber"
-        android:layout_width="32dp"
+        android:layout_width="28dp"
         android:layout_height="wrap_content"
         android:duplicateParentState="true"
         android:fontFamily="@font/inter"
         android:fontFeatureSettings="tnum"
         android:gravity="center"
         android:textColor="@color/selector_tv_item_text_secondary"
-        android:textSize="12sp"
+        android:textSize="11sp"
         android:textStyle="bold" />
 
     <TextView
         android:id="@+id/tvChannelLogo"
-        android:layout_width="42dp"
-        android:layout_height="42dp"
-        android:layout_marginStart="8dp"
+        android:layout_width="36dp"
+        android:layout_height="36dp"
+        android:layout_marginStart="6dp"
         android:background="@drawable/bg_logo_badge"
         android:fontFamily="@font/inter"
         android:gravity="center"
         android:letterSpacing="-0.03"
         android:textColor="@color/white"
-        android:textSize="13sp"
+        android:textSize="12sp"
         android:textStyle="bold" />
 
     <LinearLayout

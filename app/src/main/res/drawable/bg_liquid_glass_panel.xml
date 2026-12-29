@@ -1,21 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Optical sapphire-smoked outer glass panel -->
+    <!-- Optical sapphire-smoked Liquid Glass outer sheet (iOS/macOS 27.3.1) -->
     <item>
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:centerColor="#CC101828"
-                android:endColor="#DA070D19"
-                android:startColor="#C824324A"
+                android:centerColor="#CE0E182B"
+                android:endColor="#DE060B17"
+                android:startColor="#CC263754"
                 android:type="linear" />
-            <corners android:radius="30dp" />
+            <corners android:radius="26dp" />
             <stroke
-                android:width="1dp"
-                android:color="#4DFFFFFF" />
+                android:width="0.9dp"
+                android:color="#5CFFFFFF" />
         </shape>
     </item>
-    <!-- Top specular rim highlight & subtle bottom caustic refraction -->
+    <!-- Crisp top specular highlight + subtle cyan caustic bottom bounce -->
     <item
         android:bottom="1dp"
         android:left="1dp"
@@ -24,12 +24,12 @@
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
-                android:centerColor="#05FFFFFF"
-                android:centerY="0.24"
-                android:endColor="#1664A8FF"
-                android:startColor="#30FFFFFF"
+                android:centerColor="#04FFFFFF"
+                android:centerY="0.22"
+                android:endColor="#1B64B5FF"
+                android:startColor="#38FFFFFF"
                 android:type="linear" />
-            <corners android:radius="29dp" />
+            <corners android:radius="25dp" />
         </shape>
     </item>
 </layer-list>

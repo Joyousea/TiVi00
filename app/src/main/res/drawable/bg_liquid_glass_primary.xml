@@ -2,48 +2,48 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true">
         <inset
-            android:insetBottom="3dp"
-            android:insetTop="3dp">
+            android:insetBottom="2dp"
+            android:insetTop="2dp">
             <shape android:shape="rectangle">
                 <gradient
                     android:angle="270"
-                    android:endColor="#E60071E3"
-                    android:startColor="#FF40A9FF"
+                    android:endColor="#EB0071E3"
+                    android:startColor="#FF48B0FF"
                     android:type="linear" />
-                <corners android:radius="14dp" />
+                <corners android:radius="13dp" />
                 <stroke
-                    android:width="1.5dp"
+                    android:width="1.25dp"
                     android:color="#FFFFFFFF" />
             </shape>
         </inset>
     </item>
     <item android:state_pressed="true">
         <inset
-            android:insetBottom="3dp"
-            android:insetTop="3dp">
+            android:insetBottom="2dp"
+            android:insetTop="2dp">
             <shape android:shape="rectangle">
-                <solid android:color="#D90066CC" />
-                <corners android:radius="14dp" />
+                <solid android:color="#DE0066CC" />
+                <corners android:radius="13dp" />
                 <stroke
                     android:width="0.75dp"
-                    android:color="#80FFFFFF" />
+                    android:color="#8CFFFFFF" />
             </shape>
         </inset>
     </item>
     <item>
         <inset
-            android:insetBottom="3dp"
-            android:insetTop="3dp">
+            android:insetBottom="2dp"
+            android:insetTop="2dp">
             <shape android:shape="rectangle">
                 <gradient
                     android:angle="270"
-                    android:endColor="#CC0071E3"
-                    android:startColor="#E02D9CFF"
+                    android:endColor="#D60071E3"
+                    android:startColor="#EB3AA4FF"
                     android:type="linear" />
-                <corners android:radius="14dp" />
+                <corners android:radius="13dp" />
                 <stroke
-                    android:width="0.75dp"
-                    android:color="#73FFFFFF" />
+                    android:width="0.8dp"
+                    android:color="#80FFFFFF" />
             </shape>
         </inset>
     </item>

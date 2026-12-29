@@ -109,14 +109,14 @@ class GroupAdapter(
             if (compact || ultra) R.drawable.bg_drawer_item_compact else R.drawable.bg_focus_item
         )
         (holder.itemView.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-            val targetBottom = ((if (ultra || compact) 2f else 4f) * density).toInt()
+            val targetBottom = ((if (ultra || compact) 1.5f else 2.5f) * density).toInt()
             if (lp.bottomMargin != targetBottom) {
                 lp.bottomMargin = targetBottom
                 holder.itemView.layoutParams = lp
             }
         }
-        val padH = ((if (ultra) 6f else if (compact) 9f else 14f) * density).toInt()
-        val padV = ((if (ultra) 5f else if (compact) 6f else 10f) * density).toInt()
+        val padH = ((if (ultra) 6f else if (compact) 8f else 10f) * density).toInt()
+        val padV = ((if (ultra) 4f else if (compact) 5f else 7f) * density).toInt()
         holder.itemView.setPadding(padH, padV, padH, padV)
         holder.itemView.minimumHeight = (48f * density).toInt()
 
@@ -276,18 +276,18 @@ class ChannelAdapter(
             if (compact || ultra) R.drawable.bg_aptv_card_compact else R.drawable.bg_aptv_card
         )
         (holder.itemView.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-            val m = ((if (ultra) 2f else if (compact) 3f else 4f) * density).toInt()
+            val m = ((if (ultra) 2f else if (compact) 2.5f else 3f) * density).toInt()
             if (lp.leftMargin != m || lp.topMargin != m || lp.rightMargin != m || lp.bottomMargin != m) {
                 lp.setMargins(m, m, m, m)
                 holder.itemView.layoutParams = lp
             }
         }
-        val padH = ((if (ultra) 7f else if (compact) 9f else 12f) * density).toInt()
-        val padV = ((if (ultra) 6f else if (compact) 7f else 11f) * density).toInt()
+        val padH = ((if (ultra) 6f else if (compact) 8f else 10f) * density).toInt()
+        val padV = ((if (ultra) 5f else if (compact) 6f else 8f) * density).toInt()
         holder.itemView.setPadding(padH, padV, padH, padV)
-        holder.itemView.minimumHeight = ((if (ultra) 62f else if (compact) 76f else 104f) * density).toInt()
+        holder.itemView.minimumHeight = ((if (ultra) 58f else if (compact) 68f else 86f) * density).toInt()
 
-        val logoPx = ((if (ultra) 26f else if (compact) 28f else 38f) * density).toInt()
+        val logoPx = ((if (ultra) 24f else if (compact) 26f else 34f) * density).toInt()
         holder.binding.tvCardLogo.layoutParams?.let { lp ->
             if (lp.width != logoPx || lp.height != logoPx) {
                 lp.width = logoPx
@@ -425,21 +425,21 @@ class ChannelAdapter(
             if (compact || ultra) R.drawable.bg_drawer_item_compact else R.drawable.bg_focus_item
         )
         (holder.itemView.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-            val targetBottom = ((if (ultra || compact) 2f else 5f) * density).toInt()
+            val targetBottom = ((if (ultra || compact) 1.5f else 3f) * density).toInt()
             if (lp.bottomMargin != targetBottom) {
                 lp.bottomMargin = targetBottom
                 holder.itemView.layoutParams = lp
             }
         }
-        val padStart = ((if (ultra) 4f else if (compact) 5f else 8f) * density).toInt()
-        val padEnd = ((if (ultra) 6f else if (compact) 9f else 14f) * density).toInt()
-        val padVert = ((if (ultra) 4f else if (compact) 5f else 9f) * density).toInt()
+        val padStart = ((if (ultra) 4f else if (compact) 5f else 7f) * density).toInt()
+        val padEnd = ((if (ultra) 6f else if (compact) 8f else 11f) * density).toInt()
+        val padVert = ((if (ultra) 3f else if (compact) 4f else 6f) * density).toInt()
         holder.itemView.setPaddingRelative(padStart, padVert, padEnd, padVert)
-        holder.itemView.minimumHeight = ((if (ultra || compact) 48f else 64f) * density).toInt()
+        holder.itemView.minimumHeight = ((if (ultra || compact) 48f else 52f) * density).toInt()
 
         (holder.binding.activeIndicator.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-            val indH = ((if (ultra) 18f else if (compact) 22f else 30f) * density).toInt()
-            val indEnd = ((if (ultra) 3f else if (compact) 5f else 7f) * density).toInt()
+            val indH = ((if (ultra) 18f else if (compact) 20f else 24f) * density).toInt()
+            val indEnd = ((if (ultra) 3f else if (compact) 4f else 6f) * density).toInt()
             if (lp.height != indH || lp.marginEnd != indEnd) {
                 lp.height = indH
                 lp.marginEnd = indEnd
@@ -449,21 +449,21 @@ class ChannelAdapter(
 
         holder.binding.tvChannelNumber.visibility = if (ultra) View.GONE else View.VISIBLE
         holder.binding.tvChannelNumber.layoutParams?.let { lp ->
-            val numW = ((if (compact) 24f else 32f) * density).toInt()
+            val numW = ((if (compact) 24f else 28f) * density).toInt()
             if (lp.width != numW) {
                 lp.width = numW
                 holder.binding.tvChannelNumber.layoutParams = lp
             }
         }
-        holder.binding.tvChannelNumber.textSize = if (compact) 10.5f else 12f
+        holder.binding.tvChannelNumber.textSize = if (compact) 10.5f else 11f
         holder.binding.tvChannelNumber.text = String.format(Locale.US, "%03d", entry.globalNumber)
         holder.binding.tvChannelNumber.setTextColor(
             ContextCompat.getColorStateList(ctx, R.color.selector_tv_item_text_secondary)
         )
 
         (holder.binding.tvChannelLogo.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-            val logoPx = ((if (ultra) 26f else if (compact) 32f else 42f) * density).toInt()
-            val logoStart = ((if (ultra) 2f else if (compact) 5f else 8f) * density).toInt()
+            val logoPx = ((if (ultra) 24f else if (compact) 30f else 36f) * density).toInt()
+            val logoStart = ((if (ultra) 2f else if (compact) 4f else 6f) * density).toInt()
             if (lp.width != logoPx || lp.height != logoPx || lp.marginStart != logoStart) {
                 lp.width = logoPx
                 lp.height = logoPx
