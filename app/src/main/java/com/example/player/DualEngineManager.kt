@@ -101,6 +101,7 @@ class DualEngineManager(
 
     private var pausedByFocusLoss = false
     @Volatile private var userPaused = false
+    @Volatile private var userMuted = false
     private var audioFocusRequest: AudioFocusRequest? = null
 
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
@@ -112,19 +113,29 @@ class DualEngineManager(
                     muteOrPauseActiveEngine(pause = true, muted = true)
                 }
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                    if (currentEngineType == EngineType.EXO || currentEngineType == EngineType.AUTO) {
+                    if (!userMuted && (currentEngineType == EngineType.EXO || currentEngineType == EngineType.AUTO)) {
                         exoController.setVolume(0.2f)
                     }
                 }
                 AudioManager.AUDIOFOCUS_GAIN -> {
-                    if (currentEngineType == EngineType.EXO || currentEngineType == EngineType.AUTO) {
-                        exoController.setVolume(1.0f)
-                    } else {
-                        webController.setMuted(false)
+                    if (!userMuted) {
+                        when {
+                            isYoutubeCoreActive && youtubeCoreController != null -> {
+                                youtubeCoreController.setMuted(false)
+                            }
+                            currentEngineType == EngineType.EXO || currentEngineType == EngineType.AUTO -> {
+                                exoController.setVolume(1.0f)
+                            }
+                            else -> {
+                                webController.setMuted(false)
+                            }
+                        }
                     }
                     if (pausedByFocusLoss) {
                         pausedByFocusLoss = false
-                        resumeActiveEngine()
+                        if (!userPaused) {
+                            resumeActiveEngine()
+                        }
                     }
                 }
             }
@@ -447,17 +458,31 @@ class DualEngineManager(
             if (uris.isEmpty()) return@runOnMainImmediate
             val sessionId = sessionCounter.incrementAndGet()
             currentSessionId = sessionId
+            currentChannel = null
+            currentSourceIndex = 0
+            attemptedIndices.clear()
             clearTakeoverState()
             pausedByFocusLoss = false
             userPaused = false
             currentEngineType = EngineType.EXO
             requestAudioFocus()
             silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true, preserveExoSurface = false)
-            exoController.setVolume(1.0f)
+            exoController.setVolume(if (userMuted) 0f else 1.0f)
             exoController.playLocalUris(sessionId, uris, mimeType)
             listener.onLoadingChanged(true)
         }
     }
+
+    fun setMuted(muted: Boolean) {
+        userMuted = muted
+        runOnMainImmediate {
+            exoController.setMuted(muted)
+            webController.setMuted(muted)
+            youtubeCoreController?.setMuted(muted)
+        }
+    }
+
+    fun isMuted(): Boolean = userMuted
 
     fun cycleResizeMode(): String {
         val label = exoController.cycleResizeMode()
@@ -508,7 +533,7 @@ class DualEngineManager(
 
     fun onHostStop() {
         runOnMainImmediate {
-            muteOrPauseActiveEngine(pause = true, muted = false)
+            muteOrPauseActiveEngine(pause = true, muted = userMuted)
         }
     }
 
@@ -583,7 +608,7 @@ class DualEngineManager(
             silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true, preserveExoSurface = true)
             listener.onEngineChanged(channel, sourceIndex, EngineType.EXO)
             listener.onLoadingChanged(true)
-            exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+            exoController.setVolume(if (pausedByFocusLoss || userMuted) 0f else 1.0f)
             exoController.play(
                 sessionId = sessionId,
                 source = StreamSource(
@@ -624,7 +649,7 @@ class DualEngineManager(
 
         when (resolvedEngine) {
             EngineType.EXO, EngineType.AUTO -> {
-                exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+                exoController.setVolume(if (pausedByFocusLoss || userMuted) 0f else 1.0f)
                 exoController.play(sessionId, source)
             }
             EngineType.WEB -> {
@@ -813,7 +838,7 @@ class DualEngineManager(
             listener.onLoadingChanged(true)
             val clientTag = resolved.resolvedClientName.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
             listener.onOsdNotice("已转原生高清直连$clientTag")
-            exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+            exoController.setVolume(if (pausedByFocusLoss || userMuted) 0f else 1.0f)
             exoController.play(
                 sessionId = sessionId,
                 source = StreamSource(
@@ -846,7 +871,7 @@ class DualEngineManager(
             listener.onLoadingChanged(true)
             val clientTag = resolved.resolvedClientName.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
             listener.onOsdNotice("已转原生 DASH 直连$clientTag")
-            exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+            exoController.setVolume(if (pausedByFocusLoss || userMuted) 0f else 1.0f)
             exoController.play(
                 sessionId = sessionId,
                 source = StreamSource(
@@ -881,7 +906,7 @@ class DualEngineManager(
             val qTag = if (resolved.adaptiveVideoHeight > 0) " ${resolved.adaptiveVideoHeight}p" else ""
             val clientTag = resolved.resolvedClientName.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
             listener.onOsdNotice("已转原生直连$qTag$clientTag")
-            exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+            exoController.setVolume(if (pausedByFocusLoss || userMuted) 0f else 1.0f)
             exoController.play(
                 sessionId = sessionId,
                 source = StreamSource(
@@ -905,7 +930,7 @@ class DualEngineManager(
             listener.onLoadingChanged(true)
             val clientTag = resolved.resolvedClientName.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
             listener.onOsdNotice("已转原生兼容直连$clientTag")
-            exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+            exoController.setVolume(if (pausedByFocusLoss || userMuted) 0f else 1.0f)
             exoController.play(
                 sessionId = sessionId,
                 source = StreamSource(
@@ -950,7 +975,7 @@ class DualEngineManager(
                     listener.onEngineChanged(ch, pendingYoutubeSourceIndex ?: currentSourceIndex, EngineType.WEB)
                 }
                 if (showNotice) listener.onOsdNotice("已切换 YouTube 核心播放器")
-                core.setMuted(pausedByFocusLoss)
+                core.setMuted(pausedByFocusLoss || userMuted)
                 core.play(targetSessionId, next.videoId)
             }
             is YouTubeFallbackStage.NativeProgressive -> {
@@ -970,7 +995,7 @@ class DualEngineManager(
                     val clientTag = next.clientName.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
                     listener.onOsdNotice("切换原生兼容流$clientTag")
                 }
-                exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+                exoController.setVolume(if (pausedByFocusLoss || userMuted) 0f else 1.0f)
                 exoController.play(
                     sessionId = targetSessionId,
                     source = StreamSource(
@@ -1106,7 +1131,7 @@ class DualEngineManager(
 
         val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value.orEmpty()
         val ref = headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value.orEmpty()
-        exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+        exoController.setVolume(if (pausedByFocusLoss || userMuted) 0f else 1.0f)
         exoController.play(
             sessionId = nextSession,
             source = StreamSource(
@@ -1294,7 +1319,7 @@ class DualEngineManager(
         listener.onOsdNotice(
             if (lastYoutubeRestrictedReason) "YouTube 受限，已自动切直连高清" else "已自动切换直连高清流"
         )
-        exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+        exoController.setVolume(if (pausedByFocusLoss || userMuted) 0f else 1.0f)
         exoController.play(
             sessionId = targetSessionId,
             source = StreamSource(
@@ -1388,6 +1413,9 @@ class DualEngineManager(
         val hosts = (baseHosts + extraHosts).distinct()
         if (hosts.isEmpty()) return
         val now = System.currentTimeMillis()
+        if (prewarmedHostsMs.size > 200) {
+            prewarmedHostsMs.entries.removeIf { now - it.value > DNS_PREWARM_TTL_MS }
+        }
         scope.launch {
             for (host in hosts) {
                 val last = prewarmedHostsMs[host] ?: 0L
@@ -1473,15 +1501,15 @@ class DualEngineManager(
     private fun resumeActiveEngine() {
         when {
             isYoutubeCoreActive && youtubeCoreController != null -> {
-                youtubeCoreController.setMuted(false)
+                youtubeCoreController.setMuted(userMuted)
                 youtubeCoreController.resume()
             }
             currentEngineType == EngineType.EXO || currentEngineType == EngineType.AUTO -> {
-                exoController.setMuted(false)
+                exoController.setMuted(userMuted)
                 exoController.resume()
             }
             else -> {
-                webController.setMuted(false)
+                webController.setMuted(userMuted)
                 webController.setPaused(false)
             }
         }

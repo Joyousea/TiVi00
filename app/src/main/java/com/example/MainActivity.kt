@@ -509,13 +509,11 @@ class MainActivity : AppCompatActivity() {
             runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0) }
             if (targetVol > 0 && isMuted) {
                 isMuted = false
-                dualEngine.exoController.setMuted(false)
-                dualEngine.webController.setMuted(false)
+                dualEngine.setMuted(false)
                 updateMuteIconUi()
             } else if (targetVol == 0 && !isMuted) {
                 isMuted = true
-                dualEngine.exoController.setMuted(true)
-                dualEngine.webController.setMuted(true)
+                dualEngine.setMuted(true)
                 updateMuteIconUi()
             }
             if (isManageDialogVisible()) {
@@ -594,8 +592,7 @@ class MainActivity : AppCompatActivity() {
             updateRecBadgeUi()
             updateMobilePlayPauseIcon(false)
             if (isMuted) {
-                dualEngine.exoController.setMuted(true)
-                dualEngine.webController.setMuted(true)
+                dualEngine.setMuted(true)
             }
             updateRawModeUi()
             showToast(
@@ -1210,8 +1207,7 @@ class MainActivity : AppCompatActivity() {
                                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
                                 if (nextVol > 0 && isMuted) {
                                     isMuted = false
-                                    dualEngine.exoController.setMuted(false)
-                                    dualEngine.webController.setMuted(false)
+                                    dualEngine.setMuted(false)
                                     updateMuteIconUi()
                                 }
                             }
@@ -1601,8 +1597,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnManageMute.setOnClickListener {
             performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
             isMuted = !isMuted
-            dualEngine.exoController.setMuted(isMuted)
-            dualEngine.webController.setMuted(isMuted)
+            dualEngine.setMuted(isMuted)
             updateMuteIconUi()
             updateManagePlaybackUi()
             syncManageSliders()
@@ -1653,15 +1648,13 @@ class MainActivity : AppCompatActivity() {
                     runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0) }
                     if (targetVol > 0 && isMuted) {
                         isMuted = false
-                        dualEngine.exoController.setMuted(false)
-                        dualEngine.webController.setMuted(false)
+                        dualEngine.setMuted(false)
                         updateMuteIconUi()
                         binding.btnManageMute.text = "声音：开"
                         binding.btnManageMute.setBackgroundResource(R.drawable.bg_liquid_glass_tile)
                     } else if (targetVol == 0 && !isMuted) {
                         isMuted = true
-                        dualEngine.exoController.setMuted(true)
-                        dualEngine.webController.setMuted(true)
+                        dualEngine.setMuted(true)
                         updateMuteIconUi()
                         binding.btnManageMute.text = "已静音"
                         binding.btnManageMute.setBackgroundResource(R.drawable.bg_liquid_glass_primary)
@@ -1717,6 +1710,7 @@ class MainActivity : AppCompatActivity() {
                 val res = repository.syncSubscriptions()
                 launch { runCatching { repository.syncEpg() } }
                 mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
                     updateManageTelemetryUi()
                     binding.tvManageHint.text = if (res.success) {
                         "同步完成：订阅 ${res.subscriptionChannelCount} 频道，总计 ${res.totalChannelCount} 频道"
@@ -1775,6 +1769,7 @@ class MainActivity : AppCompatActivity() {
                     lifecycleScope.launch(Dispatchers.IO) {
                         repository.resetToDefaults()
                         mainHandler.post {
+                            if (isFinishing || isDestroyed) return@post
                             updateManageTelemetryUi()
                             binding.tvManageHint.text = "已重置为出厂默认源"
                             showToast("已重置全部默认源")
@@ -2516,8 +2511,7 @@ class MainActivity : AppCompatActivity() {
         dualEngine.playChannel(ch, 0)
         updateMobilePlayPauseIcon(false)
         if (isMuted) {
-            dualEngine.exoController.setMuted(true)
-            dualEngine.webController.setMuted(true)
+            dualEngine.setMuted(true)
         }
         updateRawModeUi()
         updateRecBadgeUi()
@@ -2560,8 +2554,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun toggleMutePlayback() {
         isMuted = !isMuted
-        dualEngine.exoController.setMuted(isMuted)
-        dualEngine.webController.setMuted(isMuted)
+        dualEngine.setMuted(isMuted)
         updateMuteIconUi()
         if (isManageDialogVisible()) {
             updateManagePlaybackUi()
@@ -2577,13 +2570,11 @@ class MainActivity : AppCompatActivity() {
         runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0) }
         if (targetVol > 0 && isMuted) {
             isMuted = false
-            dualEngine.exoController.setMuted(false)
-            dualEngine.webController.setMuted(false)
+            dualEngine.setMuted(false)
             updateMuteIconUi()
         } else if (targetVol == 0 && !isMuted) {
             isMuted = true
-            dualEngine.exoController.setMuted(true)
-            dualEngine.webController.setMuted(true)
+            dualEngine.setMuted(true)
             updateMuteIconUi()
         }
         if (isManageDialogVisible()) {
@@ -2604,6 +2595,7 @@ class MainActivity : AppCompatActivity() {
         performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
         lifecycleScope.launch {
             val isFav = repository.toggleFavoriteChannel(ch.id)
+            if (isFinishing || isDestroyed) return@launch
             updateOsdFavoriteIcon(isFav)
             binding.btnOsdFavorite.animate().cancel()
             binding.btnOsdFavorite.scaleX = 0.78f
@@ -3503,7 +3495,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            if (dialog.isShowing) {
+            if (dialog.isShowing && !isFinishing && !isDestroyed) {
                 dialog.dismiss()
                 val builder = AppleDialog.Builder(this@MainActivity)
                     .setTitle(if (result.hasExtractorUpdate) "发现 NewPipe 组件新版" else "NewPipe 组件状态")
@@ -3806,8 +3798,8 @@ class MainActivity : AppCompatActivity() {
                     val url = NetworkUtils.buildLanServerUrl(applicationContext, server.boundPort)
                     val qr = NetworkUtils.generateQrCodeBitmap(url, 640)
                     mainHandler.post {
-                        if (!isManageDialogVisible()) {
-                            server.stop()
+                        if (isFinishing || isDestroyed || !isManageDialogVisible()) {
+                            lifecycleScope.launch(Dispatchers.IO) { runCatching { server.stop() } }
                             return@post
                         }
                         localWebServer = server
@@ -3821,7 +3813,10 @@ class MainActivity : AppCompatActivity() {
                         updateQrStatusTexts()
                     }
                 }.onFailure {
-                    mainHandler.post { binding.tvServerUrl.text = "服务启动失败: ${it.message}" }
+                    mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
+                        binding.tvServerUrl.text = "服务启动失败: ${it.message}"
+                    }
                 }
         }
     }

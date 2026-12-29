@@ -67,11 +67,13 @@ class SourceHealthTracker(
         }
 
         extractHost(url)?.let { host ->
-            hostStats[host] = HostMetrics(
-                consecutiveFailures = 0,
-                lastFailureMs = hostStats[host]?.lastFailureMs ?: 0L,
-                lastSuccessMs = now
-            )
+            hostStats.compute(host) { _, prev ->
+                HostMetrics(
+                    consecutiveFailures = 0,
+                    lastFailureMs = prev?.lastFailureMs ?: 0L,
+                    lastSuccessMs = now
+                )
+            }
         }
     }
 

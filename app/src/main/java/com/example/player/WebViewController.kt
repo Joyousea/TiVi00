@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
 import java.util.Collections
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -98,6 +99,11 @@ class WebViewController(
 
     private val sniffEmittedForSession = AtomicBoolean(false)
     private val reportedSniffUrls: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
+    private val defaultVideoPoster: Bitmap by lazy {
+        Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(0xFF000000.toInt())
+        }
+    }
 
     private var scriptsObserverJob: Job? = null
     private var pageTimeoutRunnable: Runnable? = null
@@ -140,11 +146,7 @@ class WebViewController(
         }
         runCatching { webView.addJavascriptInterface(TiviJsBridge(), JS_BRIDGE_NAME) }
         webView.webChromeClient = object : WebChromeClient() {
-            override fun getDefaultVideoPoster(): Bitmap {
-                return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
-                    eraseColor(0xFF000000.toInt())
-                }
-            }
+            override fun getDefaultVideoPoster(): Bitmap = defaultVideoPoster
 
             override fun onPermissionRequest(request: PermissionRequest?) {
                 if (request == null) return
@@ -237,6 +239,8 @@ class WebViewController(
                 val status = errorResponse?.statusCode ?: return
                 val failedUrl = request?.url?.toString().orEmpty()
                 if (request?.isForMainFrame == true &&
+                    activeSessionId != 0L &&
+                    !firstFrameNotifiedForSession &&
                     status >= 400 &&
                     failedUrl != ABOUT_BLANK &&
                     !isRawMode &&
@@ -258,7 +262,15 @@ class WebViewController(
 
             override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
                 handler?.cancel()
-                if (!isRawMode && currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK) {
+                val currentHost = runCatching { Uri.parse(currentUrl).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+                val errorHost = runCatching { Uri.parse(error?.url.orEmpty()).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+                val isFirstPartySslError = errorHost.isEmpty() || (currentHost.isNotEmpty() && errorHost == currentHost)
+                if (isFirstPartySslError &&
+                    activeSessionId != 0L &&
+                    !isRawMode &&
+                    currentUrl.isNotBlank() &&
+                    currentUrl != ABOUT_BLANK
+                ) {
                     cancelPageTimeout()
                     callbacks.onStreamError(activeSessionId, "网页证书异常")
                 }
@@ -670,7 +682,7 @@ class WebViewController(
     }
 
     fun destroy() {
-        hardStop()
+        hardStop(pauseEngine = true, clearBlank = false)
         scriptsObserverJob?.cancel()
         scope.cancel()
         runOnMainImmediate {

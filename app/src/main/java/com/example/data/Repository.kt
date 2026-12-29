@@ -228,6 +228,7 @@ class Repository private constructor(private val appContext: Context) {
             mergeMissingBuiltinDefaultM3uChannelsLocked(allowEmptySubscriptionBase = true)
             pruneDeadNewsKidsSourcesLocked()
             mergeDuplicateNewsChannelsLocked()
+            enforceSingleOfficialYouTubeForBuiltinsLocked(defaultWeb, defaultExtraWeb)
 
             val sorted = sortChannelsByGroupPriority(channelsCache)
             channelsCache.clear()
@@ -569,6 +570,9 @@ class Repository private constructor(private val appContext: Context) {
             val aggregatedSub = parseMultipleM3uWithOrigins(payloads, SourceType.SUBSCRIPTION)
             if (aggregatedSub.isEmpty()) return SyncResult(false, payloads.size, 0, mutex.withLock { channelsCache.size }, "未解析到有效频道条目")
 
+            val (defaultWeb, defaultExtraWeb) = withContext(Dispatchers.IO) {
+                loadDefaultWebChannelsFromAssets() to loadDefaultExtraWebChannelsFromAssets()
+            }
             val (result, snapshotForProbe) = mutex.withLock {
                 val savedHeaders = HashMap<String, Pair<String, String>>()
                 val preferredFirstUrl = HashMap<String, String>()
@@ -592,6 +596,7 @@ class Repository private constructor(private val appContext: Context) {
                 mergeMissingBuiltinDefaultM3uChannelsLocked()
                 pruneDeadNewsKidsSourcesLocked()
                 mergeDuplicateNewsChannelsLocked()
+                enforceSingleOfficialYouTubeForBuiltinsLocked(defaultWeb, defaultExtraWeb)
                 val sorted = sortChannelsByGroupPriority(channelsCache)
                 channelsCache.clear()
                 channelsCache.addAll(sorted)
@@ -831,6 +836,7 @@ class Repository private constructor(private val appContext: Context) {
             if (mergeMissingBuiltinDefaultM3uChannelsLocked()) channelsDirty = true
             if (pruneDeadNewsKidsSourcesLocked()) channelsDirty = true
             if (mergeDuplicateNewsChannelsLocked()) channelsDirty = true
+            if (enforceSingleOfficialYouTubeForBuiltinsLocked(defaultWeb, defaultExtraWeb)) channelsDirty = true
         } else { channelsCache.addAll(buildDefaultChannelsFromAssets(defaultWeb, defaultExtraWeb, defaultIptv)); channelsDirty = true }
         val sorted = sortChannelsByGroupPriority(channelsCache)
         if (sorted.map { it.id } != channelsCache.map { it.id }) { channelsCache.clear(); channelsCache.addAll(sorted); channelsDirty = true }
@@ -922,8 +928,7 @@ class Repository private constructor(private val appContext: Context) {
                     curFirst.contains("mnews.tw/live") ||
                     curFirst.equals("https://www.mnews.tw/", ignoreCase = true) ||
                     curFirst.equals("https://ctinews.com/live", ignoreCase = true) ||
-                    (preferredUrl.contains("youtube.com/watch?v=") && curFirst.contains("youtube.com/@")) ||
-                    (preferredUrl.contains("youtube.com/@") && preferredUrl.endsWith("/streams") && curFirst.contains("youtube.com/@") && curFirst.endsWith("/live")) ||
+                    (preferredUrl.contains("youtube.com/@") && preferredUrl.endsWith("/streams") && (curFirst.contains("youtube.com/watch?v=") || (curFirst.contains("youtube.com/@") && curFirst.endsWith("/live")))) ||
                     (preferredUrl.contains("rthk.hk/tv/dtt") && curFirst.equals("https://www.rthk.hk/tv", ignoreCase = true))
                 )
                 if (shouldPromote) {
@@ -1066,6 +1071,87 @@ class Repository private constructor(private val appContext: Context) {
         if (changed) {
             channelsCache.clear()
             channelsCache.addAll(merged)
+        }
+        return changed
+    }
+
+    /**
+     * Enforces the iron rule for built-in channels: every built-in channel referencing YouTube
+     * must keep AT MOST ONE verified official YouTube source (non-YouTube backups such as direct
+     * HLS or official broadcaster websites remain intact).
+     *
+     * User-imported YouTube channels (`GROUP_YOUTUBE`, `yt_*`, or custom channels outside the
+     * built-in asset catalog) are strictly EXEMPT.
+     */
+    private fun enforceSingleOfficialYouTubeForBuiltinsLocked(
+        defaultWeb: List<Channel>,
+        defaultExtraWeb: List<Channel>
+    ): Boolean {
+        val officialByKey = HashMap<String, Pair<String, String>>()
+        fun register(ch: Channel) {
+            val ytUrl = ch.sources.firstOrNull {
+                com.example.player.YouTubeStreamResolver.isYouTubeUrl(it.url)
+            }?.url?.trim()?.takeIf { it.isNotBlank() } ?: return
+            val nameKey = normalizeChannelMatchKey(ch.name)
+            if (nameKey.isNotBlank()) officialByKey[nameKey] = ch.name to ytUrl
+            if (ch.group == GROUP_NEWS) {
+                canonicalNewsChannelName(ch.name)?.let(::normalizeChannelMatchKey)?.takeIf { it.isNotBlank() }?.let {
+                    officialByKey[it] = ch.name to ytUrl
+                }
+            }
+        }
+        defaultWeb.forEach(::register)
+        defaultExtraWeb.forEach(::register)
+        if (officialByKey.isEmpty()) return false
+
+        var changed = false
+        for (i in channelsCache.indices) {
+            val ch = channelsCache[i]
+            if (ch.group == GROUP_YOUTUBE || ch.id.startsWith("yt_")) continue
+            val nameKey = normalizeChannelMatchKey(ch.name)
+            val canonKey = if (ch.group == GROUP_NEWS) canonicalNewsChannelName(ch.name)?.let(::normalizeChannelMatchKey) else null
+            val entry = (if (canonKey != null) officialByKey[canonKey] else null) ?: officialByKey[nameKey] ?: continue
+            val ytSources = ch.sources.filter { com.example.player.YouTubeStreamResolver.isYouTubeUrl(it.url) }
+            if (ytSources.isEmpty()) continue
+
+            val (originName, officialUrl) = entry
+            val dismissedOfficial = isSourceDismissedLocked(ch.name, officialUrl) ||
+                (originName != ch.name && isSourceDismissedLocked(originName, officialUrl))
+            val nonYt = ch.sources.filterNot { com.example.player.YouTubeStreamResolver.isYouTubeUrl(it.url) }
+
+            val collapsed: MutableList<StreamSource> = if (dismissedOfficial) {
+                if (nonYt.isNotEmpty()) {
+                    nonYt.map { it.copy() }.toMutableList()
+                } else {
+                    val keepSingle = selectCanonicalYouTubeSource(ytSources, officialUrl)
+                    listOfNotNull(keepSingle?.copy()).toMutableList()
+                }
+            } else {
+                val existingOfficial = ytSources.firstOrNull {
+                    it.url.trim().equals(officialUrl, ignoreCase = true)
+                }?.copy(url = officialUrl, engine = EngineType.WEB)
+                    ?: StreamSource(url = officialUrl, engine = EngineType.WEB, label = "线路1")
+                if (ch.group == GROUP_NEWS && nonYt.any { it.engine == EngineType.EXO }) {
+                    val exoFirst = nonYt.filter { it.engine == EngineType.EXO }.map { it.copy() }
+                    val otherWeb = nonYt.filter { it.engine != EngineType.EXO }.map { it.copy() }
+                    (exoFirst + existingOfficial + otherWeb).toMutableList()
+                } else {
+                    (listOf(existingOfficial) + nonYt.map { it.copy() }).toMutableList()
+                }
+            }
+
+            if (collapsed.isEmpty()) continue
+            val relabeled = collapsed.mapIndexed { idx, src ->
+                if (src.label.isBlank() || src.label.startsWith("线路")) {
+                    src.copy(label = "线路${idx + 1}")
+                } else {
+                    src
+                }
+            }.toMutableList()
+            if (relabeled.map { it.url.trim() } != ch.sources.map { it.url.trim() }) {
+                channelsCache[i] = ch.copy(sources = relabeled)
+                changed = true
+            }
         }
         return changed
     }
@@ -1330,10 +1416,57 @@ class Repository private constructor(private val appContext: Context) {
             return out to changed
         }
 
-        private fun orderMergedNewsSources(sources: List<StreamSource>): MutableList<StreamSource> {
+        private fun youtubeSourcePreferenceRank(url: String): Int {
+            val lower = url.trim().lowercase()
+            return when {
+                lower.contains("youtube.com/@") && lower.contains("/streams") -> 0
+                lower.contains("youtube.com/@") && lower.contains("/live") -> 1
+                lower.contains("youtube.com/@") -> 2
+                lower.contains("youtube.com/watch?v=") -> 3
+                else -> 4
+            }
+        }
+
+        private fun selectCanonicalYouTubeSource(
+            ytSources: List<StreamSource>,
+            preferredUrl: String? = null
+        ): StreamSource? {
+            if (ytSources.isEmpty()) return null
+            if (!preferredUrl.isNullOrBlank()) {
+                ytSources.firstOrNull { it.url.trim().equals(preferredUrl.trim(), ignoreCase = true) }?.let { return it }
+            }
+            return ytSources.minByOrNull { youtubeSourcePreferenceRank(it.url) }
+        }
+
+        /**
+         * Collapses multiple YouTube URLs inside a built-in channel down to at most one canonical
+         * official YouTube source while preserving every distinct non-YouTube source.
+         */
+        fun collapseDuplicateYouTubeSources(
+            sources: List<StreamSource>,
+            preferredUrl: String? = null
+        ): MutableList<StreamSource> {
             val deduped = deduplicateSourcesByUrl(sources)
-            val exoFirst = deduped.filter { it.engine == EngineType.EXO }
-            val others = deduped.filter { it.engine != EngineType.EXO }
+            val ytSources = deduped.filter { com.example.player.YouTubeStreamResolver.isYouTubeUrl(it.url) }
+            if (ytSources.size <= 1) return deduped
+            val keeper = selectCanonicalYouTubeSource(ytSources, preferredUrl) ?: return deduped
+            var kept = false
+            return deduped.filter { src ->
+                if (!com.example.player.YouTubeStreamResolver.isYouTubeUrl(src.url)) {
+                    true
+                } else if (!kept && src.url.trim().equals(keeper.url.trim(), ignoreCase = true)) {
+                    kept = true
+                    true
+                } else {
+                    false
+                }
+            }.toMutableList()
+        }
+
+        private fun orderMergedNewsSources(sources: List<StreamSource>): MutableList<StreamSource> {
+            val collapsed = collapseDuplicateYouTubeSources(sources)
+            val exoFirst = collapsed.filter { it.engine == EngineType.EXO }
+            val others = collapsed.filter { it.engine != EngineType.EXO }
             return (exoFirst + others).mapIndexed { idx, src ->
                 src.copy(label = "线路${idx + 1}")
             }.toMutableList()

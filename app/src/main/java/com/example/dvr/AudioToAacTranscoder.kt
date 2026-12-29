@@ -26,6 +26,7 @@ internal class AudioToAacTranscoder private constructor(
     private val decInfo = MediaCodec.BufferInfo()
     private val encInfo = MediaCodec.BufferInfo()
     private var lastEncodedPtsUs = -1L
+    private var lastQueuedPtsUs = -1L
     private var pcmScratch = ByteArray(0)
     private var stereoScratch = ByteArray(0)
     private var pendingMuxerTrackIndex = -1
@@ -93,21 +94,25 @@ internal class AudioToAacTranscoder private constructor(
 
     private fun drainDecoder(endOfStream: Boolean) {
         var guard = 0
-        val maxLoops = if (endOfStream) 64 else 16
+        var emptyPolls = 0
+        val maxLoops = if (endOfStream) 256 else 16
         while (guard++ < maxLoops) {
             val outIndex = decoder.dequeueOutputBuffer(decInfo, if (endOfStream) END_TIMEOUT_US else 0L)
             when {
                 outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                     if (!endOfStream) return
-                    if (guard > 8) return
+                    emptyPolls += 1
+                    if (emptyPolls > MAX_EOS_EMPTY_POLLS) return
                 }
                 outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    emptyPolls = 0
                     val fmt = decoder.outputFormat
                     if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                         decoderChannels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
                     }
                 }
                 outIndex >= 0 -> {
+                    emptyPolls = 0
                     val outBuf = decoder.getOutputBuffer(outIndex)
                     val isEos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                     if (outBuf != null && decInfo.size > 0) {
@@ -160,12 +165,18 @@ internal class AudioToAacTranscoder private constructor(
         }
 
         var cursor = 0
+        var inputRetries = 0
         while (cursor < lengthToFeed) {
             val encInIndex = encoder.dequeueInputBuffer(TIMEOUT_US)
             if (encInIndex < 0) {
                 drainEncoder(endOfStream = false)
+                inputRetries += 1
+                if (inputRetries >= MAX_INPUT_DEQUEUE_RETRIES) {
+                    break
+                }
                 continue
             }
+            inputRetries = 0
             val encBuf = encoder.getInputBuffer(encInIndex) ?: break
             encBuf.clear()
             val chunk = (lengthToFeed - cursor).coerceAtMost(encBuf.capacity())
@@ -173,9 +184,10 @@ internal class AudioToAacTranscoder private constructor(
             val safePts = StreamRecorderMath.computeMonotonicSamplePtsUs(
                 rawPtsUs = ptsUs.coerceAtLeast(0L),
                 segmentBasePtsUs = 0L,
-                lastTrackPtsUs = lastEncodedPtsUs,
+                lastTrackPtsUs = maxOf(lastEncodedPtsUs, lastQueuedPtsUs),
                 minStepUs = 1_000L
             )
+            lastQueuedPtsUs = safePts
             encoder.queueInputBuffer(encInIndex, 0, chunk, safePts, 0)
             cursor += chunk
             drainEncoder(endOfStream = false)
@@ -187,18 +199,22 @@ internal class AudioToAacTranscoder private constructor(
         if (pendingMuxerTrackIndex < 0) return
 
         var guard = 0
-        val maxLoops = if (endOfStream) 64 else 16
+        var emptyPolls = 0
+        val maxLoops = if (endOfStream) 256 else 16
         while (guard++ < maxLoops) {
             val outIndex = encoder.dequeueOutputBuffer(encInfo, if (endOfStream) END_TIMEOUT_US else 0L)
             when {
                 outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                     if (!endOfStream) return
-                    if (guard > 8) return
+                    emptyPolls += 1
+                    if (emptyPolls > MAX_EOS_EMPTY_POLLS) return
                 }
                 outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    emptyPolls = 0
                     // Format already registered with valid AAC-LC csd-0 before muxer.start()
                 }
                 outIndex >= 0 -> {
+                    emptyPolls = 0
                     val outBuf = encoder.getOutputBuffer(outIndex)
                     val isConfig = (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                     val isEos = (encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
@@ -235,6 +251,8 @@ internal class AudioToAacTranscoder private constructor(
         private const val DEFAULT_AAC_BITRATE = 128_000
         private const val TIMEOUT_US = 10_000L
         private const val END_TIMEOUT_US = 15_000L
+        private const val MAX_EOS_EMPTY_POLLS = 12
+        private const val MAX_INPUT_DEQUEUE_RETRIES = 24
         private val AAC_SAMPLE_RATES = intArrayOf(
             96000, 88200, 64000, 48000, 44100, 32000,
             24000, 22050, 16000, 12000, 11025, 8000, 7350

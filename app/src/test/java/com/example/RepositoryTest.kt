@@ -108,12 +108,13 @@ class RepositoryTest {
         assertEquals(80, officialWebChannels.size)
         val removedKeywords = listOf("南京新闻综合", "汕尾新闻综合", "哔哩哔哩直播", "斗鱼直播", "虎牙直播", "深圳都市")
         assertTrue(channels.none { ch -> removedKeywords.any { kw -> ch.name.contains(kw) } })
-        assertNotNull(officialWebChannels.firstOrNull { it.name == "TVBS 新闻台 (24H)" && it.sources.first().url == "https://news.tvbs.com.tw/live/news4k" })
-        assertNotNull(officialWebChannels.firstOrNull { it.name == "东森新闻 EBC (24H)" && it.sources.first().url == "https://news.ebc.net.tw/live" })
-        assertNotNull(officialWebChannels.firstOrNull { it.name == "民视新闻 FTV (24H)" && it.sources.first().url == "https://www.ftvnews.com.tw/live/live-video/1/live.html" })
+        assertNotNull(officialWebChannels.firstOrNull { it.name == "TVBS 新闻台 (24H)" && it.sources.any { s -> s.url == "https://news.tvbs.com.tw/live/news4k" } })
+        assertNotNull(officialWebChannels.firstOrNull { it.name == "东森新闻 EBC (24H)" && it.sources.size == 1 && it.sources.first().url == "https://www.youtube.com/@newsebc/streams" })
+        assertNotNull(officialWebChannels.firstOrNull { it.name == "民视新闻 FTV (24H)" && it.sources.any { s -> s.url == "https://www.ftvnews.com.tw/live/live-video/1/live.html" } })
         assertTrue(officialWebChannels.all { it.sources.all { src -> src.engine == EngineType.WEB } })
         assertTrue(streamChannels.all { it.sources.all { src -> src.engine == EngineType.EXO } })
-        assertTrue(channels.all { ch -> ch.sources.map { it.engine }.distinct().size == 1 })
+        assertTrue(channels.filterNot { it.group == Repository.GROUP_NEWS }.all { ch -> ch.sources.map { it.engine }.distinct().size == 1 })
+        assertTrue(channels.filter { it.group == Repository.GROUP_NEWS }.all { ch -> ch.sources.isNotEmpty() })
         val jstv = officialWebChannels.firstOrNull { it.name == "江苏卫视" }
         val jstvOfficial = officialWebChannels.firstOrNull { it.name == "江苏卫视（官网）" }
         assertNotNull(jstv)
@@ -383,20 +384,24 @@ class RepositoryTest {
         assertTrue(channels.any { it.name == "RTHK 35（高清直连）" && it.sources.first().engine == EngineType.EXO })
 
         val webBackupExpectations = mapOf(
-            "亚视新闻 ATV" to "youtube.com/@atvhongkong/live",
-            "TVBS 新闻台 (24H)" to "youtube.com/@TVBSNEWS01/live",
-            "三立新闻 iNEWS (24H)" to "youtube.com/@setnews-ch54/live",
-            "东森新闻 EBC (24H)" to "youtube.com/@newsebc/live",
-            "民视新闻 FTV (24H)" to "youtube.com/@FTV_News/live",
-            "中天新闻 CTi (24H)" to "youtube.com/@中天電視CtiTv/live",
-            "公视 PTS Live" to "youtube.com/@ptslivestream/live",
-            "镜新闻 MNews" to "youtube.com/@mnews-tw/live"
+            "亚视新闻 ATV" to "youtube.com/@atvhongkong/streams",
+            "TVBS 新闻台 (24H)" to "youtube.com/@TVBSNEWS01/streams",
+            "三立新闻 iNEWS (24H)" to "youtube.com/@setnews-ch54/streams",
+            "东森新闻 EBC (24H)" to "youtube.com/@newsebc/streams",
+            "民视新闻 FTV (24H)" to "youtube.com/@FTV_News/streams",
+            "中天新闻 CTi (24H)" to "youtube.com/@中天電視CtiTv/streams",
+            "公视 PTS Live" to "youtube.com/@PNNPTS/streams",
+            "镜新闻 MNews" to "youtube.com/@mnews-tw/streams"
         )
         webBackupExpectations.forEach { (name, expectedSub) ->
             val ch = channels.firstOrNull { it.name == name }
             assertNotNull("Missing channel: $name", ch)
-            assertTrue("$name should have backup sources", ch!!.sources.size >= 2)
+            val ytCount = ch!!.sources.count { com.example.player.YouTubeStreamResolver.isYouTubeUrl(it.url) }
+            assertEquals("$name must keep exactly one official YouTube source", 1, ytCount)
             assertTrue("$name missing $expectedSub", ch.sources.any { it.url.contains(expectedSub) })
+            if (name != "东森新闻 EBC (24H)") {
+                assertTrue("$name should retain official website backup", ch.sources.size >= 2)
+            }
         }
 
         val scriptUrls = listOf(
@@ -468,7 +473,7 @@ class RepositoryTest {
 
         assertNotNull(kids.firstOrNull { it.name == "Cartoon Network Asia 卡通频道" && it.sources.first().engine == EngineType.EXO })
         assertNotNull(kids.firstOrNull { it.name == "MeTV Toons 经典卡通" && it.sources.first().engine == EngineType.EXO })
-        assertNotNull(kids.firstOrNull { it.name == "梦工厂动画 DreamWorksTV" && it.sources.first().engine == EngineType.WEB && it.sources.size >= 2 })
+        assertNotNull(kids.firstOrNull { it.name == "梦工厂动画 DreamWorksTV" && it.sources.first().engine == EngineType.WEB && it.sources.size == 1 && it.sources.first().url == "https://www.youtube.com/@DreamworksTVWorld/streams" })
         assertNotNull(kids.firstOrNull { it.name == "Universal Kids 环球儿童" && it.sources.first().engine == EngineType.WEB })
         assertNotNull(kids.firstOrNull { it.name == "Nick Jr. 幼儿频道（YT）" && it.sources.first().engine == EngineType.WEB })
         assertNotNull(kids.firstOrNull { it.name == "Cartoon Network（YT）" && it.sources.first().engine == EngineType.WEB })
@@ -653,5 +658,122 @@ class RepositoryTest {
         assertTrue("User custom channel must be preserved", afterRestore.any { it.id == customChannel.id })
         assertTrue("User favorite must be preserved", customChannel.id in restarted.getFavoriteChannelIdsSnapshot())
         assertEquals(0 to 0, restarted.getDismissedBuiltinCounts())
+    }
+
+    @Test
+    fun `built-in channels keep at most one official YouTube source while legacy duplicates collapse and user imports stay exempt`() = runBlocking(Dispatchers.IO) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val instanceField = Repository::class.java.getDeclaredField("instance").apply { isAccessible = true }
+        val initializedField = Repository::class.java.getDeclaredField("initialized").apply { isAccessible = true }
+        instanceField.set(null, null)
+
+        val repo = Repository.getInstance(context)
+        repo.resetToDefaults()
+
+        // 1) Cold-start invariant: every built-in channel has at most 1 canonical official YouTube URL
+        repo.getChannelsSnapshot().forEach { ch ->
+            val ytSources = ch.sources.filter { com.example.player.YouTubeStreamResolver.isYouTubeUrl(it.url) }
+            assertTrue(
+                "Built-in channel ${ch.name} has ${ytSources.size} YouTube lines: ${ytSources.map { it.url }}",
+                ytSources.size <= 1
+            )
+            ytSources.forEach { src ->
+                assertTrue(
+                    "Built-in channel ${ch.name} should use canonical @handle/streams, got ${src.url}",
+                    src.url.contains("youtube.com/@") && src.url.endsWith("/streams")
+                )
+            }
+        }
+
+        // 2) Legacy upgrade migration: persisted channels.json with 3-5 YouTube lines collapses cleanly
+        //    while user-imported YouTube channels remain strictly exempt.
+        val gson = com.google.gson.Gson()
+        val legacyTvbs = com.example.model.Channel(
+            id = "custom_legacy_tvbs",
+            name = "TVBS 新闻台 (24H)",
+            group = Repository.OFFICIAL_WEB_GROUP,
+            sources = mutableListOf(
+                com.example.model.StreamSource("https://www.youtube.com/watch?v=2mCSYvcfhtc", EngineType.WEB, label = "线路1"),
+                com.example.model.StreamSource("https://www.youtube.com/watch?v=m_dhMSvUCIc", EngineType.WEB, label = "线路2"),
+                com.example.model.StreamSource("https://www.youtube.com/@TVBSNEWS01/streams", EngineType.WEB, label = "线路3"),
+                com.example.model.StreamSource("https://news.tvbs.com.tw/live/news4k", EngineType.WEB, label = "线路4")
+            ),
+            sourceType = SourceType.CUSTOM
+        )
+        val legacyBabyBus = com.example.model.Channel(
+            id = "custom_legacy_babybus",
+            name = "宝宝巴士 BabyBus",
+            group = Repository.GROUP_KIDS,
+            sources = mutableListOf(
+                com.example.model.StreamSource("https://www.youtube.com/watch?v=Y94z3s1peU8", EngineType.WEB, label = "线路1"),
+                com.example.model.StreamSource("https://www.youtube.com/@BabyBusTC/streams", EngineType.WEB, label = "线路2"),
+                com.example.model.StreamSource("https://www.youtube.com/@babybus/streams", EngineType.WEB, label = "线路3")
+            ),
+            sourceType = SourceType.CUSTOM
+        )
+        val legacyMergedBbc = com.example.model.Channel(
+            id = "custom_legacy_bbc",
+            name = "BBC News 国际",
+            group = Repository.GROUP_NEWS,
+            sources = mutableListOf(
+                com.example.model.StreamSource("https://example.com/bbc.m3u8", EngineType.EXO, label = "线路1"),
+                com.example.model.StreamSource("https://www.youtube.com/watch?v=-NabWfv-VdA", EngineType.WEB, label = "线路2"),
+                com.example.model.StreamSource("https://www.youtube.com/@BBCNews/live", EngineType.WEB, label = "线路3"),
+                com.example.model.StreamSource("https://www.youtube.com/@BBCNews/streams", EngineType.WEB, label = "线路4")
+            ),
+            sourceType = SourceType.CUSTOM
+        )
+        val userImportedYtGroup = com.example.model.Channel(
+            id = "custom_user_yt_group",
+            name = "我的YouTube合集",
+            group = Repository.GROUP_YOUTUBE,
+            sources = mutableListOf(
+                com.example.model.StreamSource("https://www.youtube.com/watch?v=aaa111bbb22", EngineType.WEB, label = "线路1"),
+                com.example.model.StreamSource("https://www.youtube.com/@SomeCreator/videos", EngineType.WEB, label = "线路2")
+            ),
+            sourceType = SourceType.CUSTOM
+        )
+        val userImportedCustom = com.example.model.Channel(
+            id = "custom_user_multi_yt",
+            name = "用户自导入频道",
+            group = Repository.GROUP_CUSTOM,
+            sources = mutableListOf(
+                com.example.model.StreamSource("https://www.youtube.com/watch?v=ccc333ddd44", EngineType.WEB, label = "线路1"),
+                com.example.model.StreamSource("https://www.youtube.com/watch?v=eee555fff66", EngineType.WEB, label = "线路2")
+            ),
+            sourceType = SourceType.CUSTOM
+        )
+
+        try {
+            java.io.File(context.filesDir, "channels.json").writeText(
+                gson.toJson(listOf(legacyTvbs, legacyBabyBus, legacyMergedBbc, userImportedYtGroup, userImportedCustom))
+            )
+            initializedField.setBoolean(repo, false)
+            repo.initialize()
+
+            val migrated = repo.getChannelsSnapshot()
+            val tvbs = migrated.first { it.name == "TVBS 新闻台 (24H)" }
+            assertEquals(
+                listOf("https://www.youtube.com/@TVBSNEWS01/streams", "https://news.tvbs.com.tw/live/news4k"),
+                tvbs.sources.map { it.url }
+            )
+
+            val babyBus = migrated.first { it.name == "宝宝巴士 BabyBus" }
+            assertEquals(listOf("https://www.youtube.com/@BabyBusTC/streams"), babyBus.sources.map { it.url })
+
+            val bbc = migrated.first { it.name == "BBC News 国际" }
+            assertEquals(1, bbc.sources.count { com.example.player.YouTubeStreamResolver.isYouTubeUrl(it.url) })
+            assertTrue(bbc.sources.any { it.url == "https://www.youtube.com/@BBCNews/streams" })
+            assertEquals(EngineType.EXO, bbc.sources.first().engine)
+
+            val keptYtGroup = migrated.first { it.id == "custom_user_yt_group" }
+            assertEquals(2, keptYtGroup.sources.size)
+
+            val keptCustom = migrated.first { it.id == "custom_user_multi_yt" }
+            assertEquals(2, keptCustom.sources.size)
+        } finally {
+            repo.resetToDefaults()
+            instanceField.set(null, null)
+        }
     }
 }

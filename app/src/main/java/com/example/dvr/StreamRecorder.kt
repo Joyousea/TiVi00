@@ -17,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -54,6 +55,8 @@ class StreamRecorder(
     private val metadataFile = File(appContext.filesDir, METADATA_FILE_NAME)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val fileLock = Any()
+    private val stateLock = Any()
+    private val startStopLock = Any()
 
     private val _recordings = MutableStateFlow<List<RecordingItem>>(emptyList())
     val recordings: StateFlow<List<RecordingItem>> = _recordings.asStateFlow()
@@ -94,7 +97,7 @@ class StreamRecorder(
         activePlayableSource: StreamSource? = null,
         programTitle: String = "",
         plannedEndAtMs: Long = 0L
-    ): Boolean {
+    ): Boolean = synchronized(startStopLock) {
         if (isRecording()) {
             onEvent("当前正在录制 ${activeItem?.channelName.orEmpty()}，请先停止")
             return false
@@ -149,7 +152,9 @@ class StreamRecorder(
             recordedFormat = firstExt
         )
 
-        activeItem = initialItem
+        synchronized(stateLock) {
+            activeItem = initialItem
+        }
         upsertRecordingMetadata(initialItem)
         publishActiveSnapshot(initialItem)
 
@@ -157,12 +162,13 @@ class StreamRecorder(
         tickerJob = scope.launch {
             while (isActive && !stopRequested) {
                 delay(1_000L)
-                val item = activeItem ?: break
-                val elapsedSec = ((System.currentTimeMillis() - item.startedAtMs) / 1000L).coerceAtLeast(0L)
-                val updated = item.copy(durationSec = elapsedSec)
-                activeItem = updated
+                val updated = synchronized(stateLock) {
+                    val item = activeItem ?: return@synchronized null
+                    val elapsedSec = ((System.currentTimeMillis() - item.startedAtMs) / 1000L).coerceAtLeast(0L)
+                    item.copy(durationSec = elapsedSec).also { activeItem = it }
+                } ?: break
                 publishActiveSnapshot(updated)
-                if (elapsedSec > 0L && elapsedSec % 3L == 0L) {
+                if (updated.durationSec > 0L && updated.durationSec % 3L == 0L) {
                     upsertRecordingMetadata(updated)
                 }
                 if (updated.plannedEndAtMs > 0L && System.currentTimeMillis() >= updated.plannedEndAtMs) {
@@ -286,26 +292,29 @@ class StreamRecorder(
                     }
                 }
 
-                val updated = if (replaceOriginal) {
+                if (replaceOriginal) {
                     item.allPlayableUris().forEach { storageManager.deleteRecordingFile(it) }
-                    item.copy(
-                        filePathOrUri = finalTarget.pathOrUri,
-                        extraPartUris = emptyList(),
-                        mimeType = "video/mp4",
-                        recordedFormat = "mp4",
-                        storageId = finalTarget.storageId,
-                        storageLabel = finalTarget.storageLabel,
-                        bytesWritten = copiedBytes,
-                        exportedMp4Uri = "",
-                        lastExportNote = note
-                    )
+                    updateRecordingMetadata(recordingId, fallback = item) { cur ->
+                        cur.copy(
+                            filePathOrUri = finalTarget.pathOrUri,
+                            extraPartUris = emptyList(),
+                            mimeType = "video/mp4",
+                            recordedFormat = "mp4",
+                            storageId = finalTarget.storageId,
+                            storageLabel = finalTarget.storageLabel,
+                            bytesWritten = copiedBytes,
+                            exportedMp4Uri = "",
+                            lastExportNote = note
+                        )
+                    }
                 } else {
-                    item.copy(
-                        exportedMp4Uri = finalTarget.pathOrUri,
-                        lastExportNote = note
-                    )
+                    updateRecordingMetadata(recordingId, fallback = item) { cur ->
+                        cur.copy(
+                            exportedMp4Uri = finalTarget.pathOrUri,
+                            lastExportNote = note
+                        )
+                    }
                 }
-                upsertRecordingMetadata(updated)
 
                 val finalResult = res.copy(
                     outputPathOrUri = finalTarget.pathOrUri,
@@ -404,7 +413,9 @@ class StreamRecorder(
                 setRemuxProgress(recordingId, 100)
                 val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                 val secs = String.format(Locale.US, "%.1f", elapsed / 1000.0)
-                upsertRecordingMetadata(item.copy(lastExportNote = "已导出影片库 · ${secs}s"))
+                updateRecordingMetadata(recordingId, fallback = item) { cur ->
+                    cur.copy(lastExportNote = "已导出影片库 · ${secs}s")
+                }
                 onEvent("已导出 MP4 至 $outLabel（${StreamRecorderMath.formatBytes(bytes)}）")
                 onComplete(
                     Mp4RemuxResult(
@@ -487,7 +498,9 @@ class StreamRecorder(
                 setRemuxProgress(recordingId, 100)
                 val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                 val secs = String.format(Locale.US, "%.1f", elapsed / 1000.0)
-                upsertRecordingMetadata(item.copy(lastExportNote = "已另存 MP4 · ${secs}s"))
+                updateRecordingMetadata(recordingId, fallback = item) { cur ->
+                    cur.copy(lastExportNote = "已另存 MP4 · ${secs}s")
+                }
                 onEvent("已无损另存 MP4（${secs}秒 · ${StreamRecorderMath.formatBytes(bytes)}）")
                 onComplete(
                     Mp4RemuxResult(
@@ -513,16 +526,16 @@ class StreamRecorder(
     }
 
     private fun setRemuxProgress(recordingId: String, pct: Int) {
-        val next = _remuxProgress.value.toMutableMap()
-        next[recordingId] = pct.coerceIn(0, 100)
-        _remuxProgress.value = next
+        val clamped = pct.coerceIn(0, 100)
+        _remuxProgress.update { current ->
+            current + (recordingId to clamped)
+        }
     }
 
     private fun clearRemuxProgress(recordingId: String) {
-        if (!_remuxProgress.value.containsKey(recordingId)) return
-        val next = _remuxProgress.value.toMutableMap()
-        next.remove(recordingId)
-        _remuxProgress.value = next
+        _remuxProgress.update { current ->
+            if (current.containsKey(recordingId)) current - recordingId else current
+        }
     }
 
     fun release() {
@@ -554,6 +567,7 @@ class StreamRecorder(
         var finalStatus = RecordingStatus.COMPLETED
         var finalError = ""
         val seenSegmentUrls = LinkedHashSet<String>()
+        val forceHlsUrls = HashSet<String>()
         var lastHlsSequence = -1L
         var hasWrittenAnyData = false
 
@@ -603,12 +617,16 @@ class StreamRecorder(
                 }
 
                 if (item.sourceUrl != resolvedSource.url) {
-                    item = item.copy(sourceUrl = resolvedSource.url)
+                    item = synchronized(stateLock) {
+                        val base = activeItem ?: item
+                        base.copy(sourceUrl = resolvedSource.url).also { activeItem = it }
+                    }
                 }
 
-                // Reopen output stream in append mode after a reconnect failure closed it
+                // Reopen the latest active part in append mode after a reconnect failure closed it
                 if (bufferedOut == null) {
-                    val reopened = storageManager.openAppendStream(item.filePathOrUri)
+                    val activePartPath = item.extraPartUris.lastOrNull() ?: item.filePathOrUri
+                    val reopened = storageManager.openAppendStream(activePartPath)
                     if (reopened == null) {
                         finalStatus = if (hasWrittenAnyData) RecordingStatus.PARTIAL else RecordingStatus.FAILED
                         finalError = "存储设备已断开或不可写入，已保留已录内容"
@@ -620,7 +638,8 @@ class StreamRecorder(
 
                 val activeOut = bufferedOut
                 try {
-                    val looksHls = resolvedSource.url.lowercase(Locale.US).contains(".m3u8")
+                    val looksHls = resolvedSource.url.lowercase(Locale.US).contains(".m3u8") ||
+                        forceHlsUrls.contains(resolvedSource.url)
                     if (looksHls) {
                         val result = recordHlsSession(
                             source = resolvedSource,
@@ -671,8 +690,13 @@ class StreamRecorder(
                                     timestampStr = SimpleDateFormat("HHmmss", Locale.US).format(Date()),
                                     extension = primaryExtension
                                 )
-                                val nextTarget = storageManager.createRecordingTarget(partName, item.mimeType)
-                                item = item.copy(extraPartUris = item.extraPartUris + nextTarget.pathOrUri)
+                                val nextTarget = storageManager.createTargetInStorage(item.storageId, partName, item.mimeType)
+                                item = synchronized(stateLock) {
+                                    val base = activeItem ?: item
+                                    base.copy(extraPartUris = base.extraPartUris + nextTarget.pathOrUri).also {
+                                        activeItem = it
+                                    }
+                                }
                                 totalSegments += 1
                                 upsertRecordingMetadata(item)
                                 BufferedOutputStream(nextTarget.outputStream, STREAM_BUFFER_BYTES).also {
@@ -684,6 +708,10 @@ class StreamRecorder(
                                 item = updateLiveState(item, RecordingStatus.RECORDING, totalBytes, totalReconnects, totalSegments)
                             }
                         )
+                        if (result == SessionEndReason.SWITCH_TO_HLS) {
+                            forceHlsUrls.add(resolvedSource.url)
+                            continue
+                        }
                         if (result == SessionEndReason.STOPPED) break
                         if (result == SessionEndReason.END_OF_LIST) break
                     }
@@ -758,7 +786,7 @@ class StreamRecorder(
                     _recordings.value = next
                     saveMetadataLocked(next)
                 }
-                activeItem = null
+                synchronized(stateLock) { activeItem = null }
                 _activeSnapshot.value = null
                 if (finalError.isBlank()) onEvent("未录到有效视频数据，已自动清理空文件")
             } else {
@@ -776,7 +804,7 @@ class StreamRecorder(
                     errorMessage = finalError,
                     recordedFormat = primaryExtension
                 )
-                activeItem = null
+                synchronized(stateLock) { activeItem = null }
                 _activeSnapshot.value = null
                 upsertRecordingMetadata(finished)
                 val sizeLabel = StreamRecorderMath.formatBytes(totalBytes)
@@ -798,7 +826,8 @@ class StreamRecorder(
         STOPPED,
         DROPPED,
         END_OF_LIST,
-        LOW_SPACE
+        LOW_SPACE,
+        SWITCH_TO_HLS
     }
 
     private suspend fun recordHlsSession(
@@ -832,7 +861,6 @@ class StreamRecorder(
             var wroteAnyInPoll = false
             for (seg in playlist.segments) {
                 if (!coroutineContext.isActive || stopRequested) return SessionEndReason.STOPPED
-                if (seg.sequence <= lastSeq && seenSegmentUrls.contains(seg.url)) continue
                 if (seenSegmentUrls.contains(seg.url)) continue
 
                 if (checkLowSpace()) return SessionEndReason.LOW_SPACE
@@ -902,7 +930,7 @@ class StreamRecorder(
             val contentType = res.header("Content-Type").orEmpty()
             val bodyTextPeek = contentType.contains("mpegurl", ignoreCase = true)
             if (bodyTextPeek) {
-                return SessionEndReason.DROPPED
+                return SessionEndReason.SWITCH_TO_HLS
             }
             if (resumeByteOffset > 0L && res.code == 200) {
                 // Server ignored Range header for a non-TS container -> split cleanly into a playable part
@@ -1030,15 +1058,17 @@ class StreamRecorder(
         reconnects: Int,
         segments: Int
     ): RecordingItem {
-        val elapsedSec = ((System.currentTimeMillis() - current.startedAtMs) / 1000L).coerceAtLeast(0L)
-        val next = current.copy(
-            status = status,
-            durationSec = elapsedSec,
-            bytesWritten = bytes,
-            reconnectCount = reconnects,
-            segmentsStitched = segments
-        )
-        activeItem = next
+        val next = synchronized(stateLock) {
+            val base = activeItem ?: current
+            val elapsedSec = ((System.currentTimeMillis() - base.startedAtMs) / 1000L).coerceAtLeast(0L)
+            base.copy(
+                status = status,
+                durationSec = elapsedSec,
+                bytesWritten = bytes,
+                reconnectCount = reconnects,
+                segmentsStitched = segments
+            ).also { activeItem = it }
+        }
         publishActiveSnapshot(next)
         return next
     }
@@ -1110,11 +1140,34 @@ class StreamRecorder(
         }
     }
 
+    private fun updateRecordingMetadata(
+        recordingId: String,
+        fallback: RecordingItem,
+        transform: (RecordingItem) -> RecordingItem
+    ) {
+        synchronized(fileLock) {
+            val current = _recordings.value.toMutableList()
+            val idx = current.indexOfFirst { it.id == recordingId }
+            val updated = transform(if (idx >= 0) current[idx] else fallback)
+            if (idx >= 0) current[idx] = updated else current.add(0, updated)
+            val sorted = current.sortedByDescending { it.startedAtMs }
+            _recordings.value = sorted
+            saveMetadataLocked(sorted)
+        }
+    }
+
     private fun saveMetadataLocked(items: List<RecordingItem>) {
         runCatching {
+            val json = gson.toJson(items)
             val tmp = File(metadataFile.parentFile, "${metadataFile.name}.tmp")
-            tmp.writeText(gson.toJson(items), Charsets.UTF_8)
-            tmp.renameTo(metadataFile)
+            tmp.writeText(json, Charsets.UTF_8)
+            if (!tmp.renameTo(metadataFile)) {
+                if (metadataFile.exists()) metadataFile.delete()
+                if (!tmp.renameTo(metadataFile)) {
+                    metadataFile.writeText(json, Charsets.UTF_8)
+                    tmp.delete()
+                }
+            }
         }
     }
 

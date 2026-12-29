@@ -196,7 +196,7 @@ class DvrStorageManager(context: Context) {
             }
             // Fall back safely to default internal app directory if external SAF volume was unplugged
             val fallbackDir = defaultInternalDir()
-            val file = File(fallbackDir, fileName)
+            val file = uniqueFile(fallbackDir, fileName)
             return CreatedTarget(
                 pathOrUri = file.absolutePath,
                 storageId = DEFAULT_STORAGE_ID,

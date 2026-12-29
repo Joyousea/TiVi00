@@ -580,15 +580,24 @@ class ExoPlayerController(
             callbacks.onStreamError(sessionId, "录像文件为空或已被删除")
             return
         }
-        activeSessionId = sessionId
-        mainHandler.post {
-            if (sessionId != activeSessionId) return@post
+        runOnMainImmediate {
+            activeSessionId = sessionId
             cancelBufferingTimeout()
             cancelStallWatchdog()
+            cancelAudioOnlyWatchdog()
             activeResolvedUrl = uris.first().toString()
+            activeCompanionAudioUrl = null
             activeMimeType = mimeType
             hasRetriedWithoutMimeType = false
             hasRenderedFirstFrame = false
+            lastObservedVideoWidth = 0
+            lastObservedPositionMs = C.TIME_UNSET
+            frozenTickCount = 0
+            hasPerformedStallReseek = false
+            behindLiveRecoveries = 0
+            forbiddenRetryCandidates = emptyList()
+            forbiddenRetryIndex = 0
+            hasAutoFallenBackToSoftware = false
             sessionStartTimeMs = System.currentTimeMillis()
             rebufferCountInSession = 0
             playerView.alpha = 1f
@@ -615,6 +624,9 @@ class ExoPlayerController(
         if (trimmed.isBlank() || isMulticastScheme(trimmed)) return
         if (!trimmed.startsWith("http://", true) && !trimmed.startsWith("https://", true)) return
         val now = System.currentTimeMillis()
+        if (prewarmTimestampsMs.size > 100) {
+            prewarmTimestampsMs.entries.removeIf { now - it.value >= PREWARM_SOURCE_TTL_MS }
+        }
         val prev = prewarmTimestampsMs[trimmed] ?: 0L
         if (now - prev < PREWARM_SOURCE_TTL_MS) return
         prewarmTimestampsMs[trimmed] = now
@@ -733,6 +745,7 @@ class ExoPlayerController(
             playerView.player = null
             exoPlayer.release()
         }
+        runCatching { okHttpClient.connectionPool.evictAll() }
     }
 
     private fun scheduleBufferingTimeout(sessionId: Long) {
