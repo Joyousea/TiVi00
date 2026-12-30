@@ -96,6 +96,7 @@ class WebViewController(
     @Volatile private var latestScripts: List<UserScript> = emptyList()
     @Volatile private var isEmbeddedHtmlMode: Boolean = false
     @Volatile private var systemDefaultUa: String = ""
+    @Volatile private var isDestroyed: Boolean = false
 
     private val sniffEmittedForSession = AtomicBoolean(false)
     private val reportedSniffUrls: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
@@ -183,6 +184,7 @@ class WebViewController(
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                if (isDestroyed) return
                 val targetUrl = url.orEmpty()
                 if (targetUrl != ABOUT_BLANK) {
                     if (!isRawMode && YouTubeStreamResolver.isYouTubeSignInRedirect(targetUrl)) {
@@ -197,13 +199,14 @@ class WebViewController(
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                if (isDestroyed) return
                 val targetUrl = url.orEmpty()
                 if (targetUrl.isBlank() || targetUrl == ABOUT_BLANK) return
                 if (awaitingPageStart && targetUrl != currentSource?.url) return
                 val session = activeSessionId
                 val generation = loadGeneration.get()
                 runOnMainImmediate {
-                    if (session != activeSessionId || generation != loadGeneration.get()) return@runOnMainImmediate
+                    if (isDestroyed || session != activeSessionId || generation != loadGeneration.get()) return@runOnMainImmediate
                     currentUrl = targetUrl
                     if (YouTubeStreamResolver.isYouTubeUrl(targetUrl)) {
                         runCatching { CookieManager.getInstance().flush() }
@@ -218,6 +221,7 @@ class WebViewController(
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
+                if (isDestroyed) return
                 val targetUrl = url.orEmpty()
                 if (isRawMode || isEmbeddedHtmlMode || targetUrl.isBlank() || targetUrl == ABOUT_BLANK) return
                 val previous = currentUrl
@@ -226,7 +230,7 @@ class WebViewController(
                     val session = activeSessionId
                     val generation = loadGeneration.get()
                     runOnMainImmediate {
-                        if (session != activeSessionId || generation != loadGeneration.get() || isRawMode) return@runOnMainImmediate
+                        if (isDestroyed || session != activeSessionId || generation != loadGeneration.get() || isRawMode) return@runOnMainImmediate
                         currentUrl = targetUrl
                         view?.evaluateJavascript(RESET_SCRIPT_LOCKS_JS, null)
                         injectAppropriateScripts(session, targetUrl)
@@ -236,6 +240,7 @@ class WebViewController(
 
             override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
                 super.onReceivedHttpError(view, request, errorResponse)
+                if (isDestroyed) return
                 val status = errorResponse?.statusCode ?: return
                 val failedUrl = request?.url?.toString().orEmpty()
                 if (request?.isForMainFrame == true &&
@@ -262,6 +267,7 @@ class WebViewController(
 
             override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
                 handler?.cancel()
+                if (isDestroyed) return
                 val currentHost = runCatching { Uri.parse(currentUrl).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
                 val errorHost = runCatching { Uri.parse(error?.url.orEmpty()).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
                 val isFirstPartySslError = errorHost.isEmpty() || (currentHost.isNotEmpty() && errorHost == currentHost)
@@ -278,6 +284,7 @@ class WebViewController(
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 super.onReceivedError(view, request, error)
+                if (isDestroyed) return
                 val failedUrl = request?.url?.toString().orEmpty()
                 val errDesc = error?.description?.toString().orEmpty()
                 if (request?.isForMainFrame == true &&
@@ -291,6 +298,7 @@ class WebViewController(
             }
 
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                if (isDestroyed) return true
                 cancelPageTimeout()
                 callbacks.onStreamError(activeSessionId, "网页渲染进程异常，正在切线")
                 return true
@@ -319,6 +327,7 @@ class WebViewController(
         ignoredUrls: Set<String> = emptySet(),
         preferredUaMode: UserAgentMode? = null
     ) {
+        if (isDestroyed) return
         activeSessionId = sessionId
         val generation = loadGeneration.incrementAndGet()
         isBlankAndIdle = false
@@ -337,11 +346,10 @@ class WebViewController(
             userAgentMode = preferredUaMode
         }
         runOnMainImmediate {
-            if (sessionId != activeSessionId || generation != loadGeneration.get()) return@runOnMainImmediate
+            if (isDestroyed || sessionId != activeSessionId || generation != loadGeneration.get()) return@runOnMainImmediate
             cancelPageTimeout()
             if (isWebEnginePaused) {
-                webView.onResume()
-                webView.resumeTimers()
+                runCatching { webView.onResume() }
                 isWebEnginePaused = false
             }
             // Keep alpha at 1f at all times so HWUI never creates an implicit saveLayer on WebView; the opaque loading curtain hides init frames cleanly.
@@ -374,6 +382,7 @@ class WebViewController(
         source: StreamSource,
         preferredUaMode: UserAgentMode = UserAgentMode.MOBILE
     ) {
+        if (isDestroyed) return
         activeSessionId = sessionId
         val generation = loadGeneration.incrementAndGet()
         isBlankAndIdle = false
@@ -389,11 +398,10 @@ class WebViewController(
         currentUrl = baseUrl
         userAgentMode = preferredUaMode
         runOnMainImmediate {
-            if (sessionId != activeSessionId || generation != loadGeneration.get()) return@runOnMainImmediate
+            if (isDestroyed || sessionId != activeSessionId || generation != loadGeneration.get()) return@runOnMainImmediate
             cancelPageTimeout()
             if (isWebEnginePaused) {
-                webView.onResume()
-                webView.resumeTimers()
+                runCatching { webView.onResume() }
                 isWebEnginePaused = false
             }
             webView.alpha = 1f
@@ -645,6 +653,7 @@ class WebViewController(
     }
 
     fun hardStop(pauseEngine: Boolean = true, clearBlank: Boolean = true) {
+        if (isDestroyed) return
         val wasAlreadyIdle = isBlankAndIdle && (!pauseEngine || isWebEnginePaused)
         loadGeneration.incrementAndGet()
         firstFrameNotifiedForSession = false
@@ -664,6 +673,7 @@ class WebViewController(
             return
         }
         runOnMainImmediate {
+            if (isDestroyed) return@runOnMainImmediate
             cancelPageTimeout()
             webView.alpha = 1f
             if (clearBlank) webView.visibility = View.GONE
@@ -674,21 +684,31 @@ class WebViewController(
                 isBlankAndIdle = true
             }
             if (pauseEngine && !isWebEnginePaused) {
+                // Only pause THIS WebView; never call pauseTimers(), which freezes
+                // YouTubePlayerView's WebView JS timers process-wide!
                 runCatching { webView.onPause() }
-                runCatching { webView.pauseTimers() }
                 isWebEnginePaused = true
             }
         }
     }
 
     fun destroy() {
-        hardStop(pauseEngine = true, clearBlank = false)
+        if (isDestroyed) return
+        isDestroyed = true
+        loadGeneration.incrementAndGet()
+        activeSessionId = 0L
+        cancelPageTimeout()
+        mainHandler.removeCallbacksAndMessages(null)
         scriptsObserverJob?.cancel()
         scope.cancel()
-        runOnMainImmediate {
+        val cleanup = {
+            runCatching { webView.evaluateJavascript(STOP_ALL_MEDIA_JS, null) }
+            runCatching { webView.stopLoading() }
+            runCatching { webView.onPause() }
             runCatching { webView.removeJavascriptInterface(JS_BRIDGE_NAME) }
             runCatching { webView.destroy() }
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) cleanup() else mainHandler.post { cleanup() }
     }
 
     private fun hotReloadScriptsOnCurrentPage() {
@@ -786,32 +806,39 @@ class WebViewController(
     }
 
     private fun runOnMainImmediate(action: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post(action)
+        if (isDestroyed) return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (!isDestroyed) action()
+        } else {
+            mainHandler.post { if (!isDestroyed) action() }
+        }
     }
 
     private inner class TiviJsBridge {
         @JavascriptInterface
         fun onVideoDetected() {
+            if (isDestroyed) return
             val session = activeSessionId
             val generation = loadGeneration.get()
             mainHandler.post {
-                if (session == activeSessionId && generation == loadGeneration.get()) notifyFirstFrameOnce(session)
+                if (!isDestroyed && session == activeSessionId && generation == loadGeneration.get()) notifyFirstFrameOnce(session)
             }
         }
 
         @JavascriptInterface
         fun onStreamSniffed(rawUrl: String?) {
-            if (rawUrl.isNullOrBlank()) return
+            if (isDestroyed || rawUrl.isNullOrBlank()) return
             trySniffStreamUrl(rawUrl, emptyMap())
         }
 
         @JavascriptInterface
         fun onStreamError(reason: String?) {
+            if (isDestroyed) return
             val session = activeSessionId
             val generation = loadGeneration.get()
             val msg = reason?.trim()?.takeIf { it.isNotBlank() } ?: "网页视频不可用"
             mainHandler.post {
-                if (session == activeSessionId && generation == loadGeneration.get() && !firstFrameNotifiedForSession && !isRawMode) {
+                if (!isDestroyed && session == activeSessionId && generation == loadGeneration.get() && !firstFrameNotifiedForSession && !isRawMode) {
                     cancelPageTimeout()
                     callbacks.onStreamError(session, msg)
                 }
@@ -820,11 +847,12 @@ class WebViewController(
 
         @JavascriptInterface
         fun onPlaybackStalled(reason: String?) {
+            if (isDestroyed) return
             val session = activeSessionId
             val generation = loadGeneration.get()
             val msg = reason?.trim()?.takeIf { it.isNotBlank() } ?: "画面卡顿，正在切换线路"
             mainHandler.post {
-                if (session == activeSessionId && generation == loadGeneration.get() && !isRawMode) {
+                if (!isDestroyed && session == activeSessionId && generation == loadGeneration.get() && !isRawMode) {
                     cancelPageTimeout()
                     callbacks.onStreamError(session, msg)
                 }

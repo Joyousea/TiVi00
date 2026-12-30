@@ -105,8 +105,17 @@ class Repository private constructor(private val appContext: Context) {
             val normalized = channel.copy(id = targetId, name = channel.name.trim().ifBlank { "未命名频道" }, group = channel.group.trim().ifBlank { DEFAULT_WEB_GROUP }, sources = cleaned, sourceType = SourceType.CUSTOM)
             val idIdx = channelsCache.indexOfFirst { it.id == targetId }
             if (idIdx >= 0) channelsCache[idIdx] = normalized else {
-                val key = normalizeChannelMatchKey(normalized.name)
-                val sameIdx = channelsCache.indexOfFirst { it.sourceType == SourceType.CUSTOM && normalizeChannelMatchKey(it.name) == key }
+                val isImportedYouTube = targetId.startsWith("yt_") || normalized.group == GROUP_YOUTUBE
+                val sameIdx = if (isImportedYouTube) {
+                    val urlSet = normalized.sources.map { it.url.trim().lowercase() }.toSet()
+                    channelsCache.indexOfFirst { ch ->
+                        ch.sourceType == SourceType.CUSTOM &&
+                            ch.sources.any { it.url.trim().lowercase() in urlSet }
+                    }
+                } else {
+                    val key = normalizeChannelMatchKey(normalized.name)
+                    channelsCache.indexOfFirst { it.sourceType == SourceType.CUSTOM && normalizeChannelMatchKey(it.name) == key }
+                }
                 if (sameIdx >= 0) {
                     val existing = channelsCache[sameIdx]
                     val merged = existing.sources.map { it.copy() }.toMutableList().also { appendUniqueSources(it, normalized.sources) }
@@ -1705,11 +1714,20 @@ class Repository private constructor(private val appContext: Context) {
 
             fun resetPending() { pName = null; pGroup = null; pLogo = null; pUa = null; pRef = null; pTvgId = null }
 
-            fun addEntry(name: String, group: String, rawUrls: String, logo: String = "", ua: String = "", ref: String = "", tvgId: String = "") {
+            fun addEntry(
+                name: String,
+                group: String,
+                rawUrls: String,
+                logo: String = "",
+                ua: String = "",
+                ref: String = "",
+                tvgId: String = "",
+                dedupKeyOverride: String? = null
+            ) {
                 val cleanName = name.trim(); if (cleanName.isBlank()) return
                 val urls = rawUrls.split(MULTI_URL_SPLIT_REGEX).map { cleanStreamUrl(it) }.filter { it.isNotBlank() && isSupportedPlaylistUrl(it) }
                 if (urls.isEmpty()) return
-                val key = normalizeChannelMatchKey(cleanName)
+                val key = dedupKeyOverride ?: normalizeChannelMatchKey(cleanName)
                 val resolvedGroup = group.trim().ifBlank { fallbackGroup }
                 val existing = aggregated[key]
                 if (existing != null) {
@@ -1817,7 +1835,7 @@ class Repository private constructor(private val appContext: Context) {
                                         currentTxtGroup
                                     }
                                     val ytTitle = com.example.player.YouTubeStreamResolver.deriveFallbackTitle(ytUrl)
-                                    addEntry(ytTitle, ytGroup, ytUrl)
+                                    addEntry(ytTitle, ytGroup, ytUrl, dedupKeyOverride = "yt:${ytUrl.trim().lowercase()}")
                                 }
                             }
                         }

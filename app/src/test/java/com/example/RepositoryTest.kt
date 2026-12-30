@@ -776,4 +776,59 @@ class RepositoryTest {
             instanceField.set(null, null)
         }
     }
+
+    @Test
+    fun `parseMixedPlaylist preserves multiple bare YouTube author tabs and playlists without title collision`() {
+        val raw = """
+            https://www.youtube.com/@bbc/videos
+            https://www.youtube.com/@bbc/playlists
+            https://www.youtube.com/playlist?list=PL1111111111
+            https://www.youtube.com/playlist?list=PL2222222222
+        """.trimIndent()
+
+        val parsed = Repository.parseMixedPlaylist(raw, Repository.GROUP_CUSTOM)
+        assertEquals(4, parsed.size)
+        val urls = parsed.map { it.sources.first().url }.toSet()
+        assertEquals(4, urls.size)
+        assertTrue(urls.contains("https://www.youtube.com/@bbc/videos"))
+        assertTrue(urls.contains("https://www.youtube.com/@bbc/playlists"))
+        assertTrue(urls.contains("https://www.youtube.com/playlist?list=PL1111111111"))
+        assertTrue(urls.contains("https://www.youtube.com/playlist?list=PL2222222222"))
+    }
+
+    @Test
+    fun `addOrUpdateCustomChannel keeps distinct yt_ channels even when they share the same fallback title`() = runBlocking(Dispatchers.IO) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val instanceField = Repository::class.java.getDeclaredField("instance").apply { isAccessible = true }
+        instanceField.set(null, null)
+        val repo = Repository.getInstance(context)
+        repo.resetToDefaults()
+        try {
+            val url1 = "https://www.youtube.com/playlist?list=PLAAAAAAAAAA"
+            val url2 = "https://www.youtube.com/playlist?list=PLBBBBBBBBBB"
+            val ch1 = com.example.model.Channel(
+                id = "yt_${Integer.toHexString(url1.hashCode())}",
+                name = "YouTube 直播",
+                group = Repository.GROUP_YOUTUBE,
+                sources = mutableListOf(com.example.model.StreamSource(url1, EngineType.WEB, label = "YouTube")),
+                sourceType = SourceType.CUSTOM
+            )
+            val ch2 = com.example.model.Channel(
+                id = "yt_${Integer.toHexString(url2.hashCode())}",
+                name = "YouTube 直播",
+                group = Repository.GROUP_YOUTUBE,
+                sources = mutableListOf(com.example.model.StreamSource(url2, EngineType.WEB, label = "YouTube")),
+                sourceType = SourceType.CUSTOM
+            )
+            repo.addOrUpdateCustomChannel(ch1)
+            repo.addOrUpdateCustomChannel(ch2)
+
+            val saved = repo.getChannelsSnapshot().filter { it.id == ch1.id || it.id == ch2.id }
+            assertEquals(2, saved.size)
+            assertEquals(setOf(url1, url2), saved.map { it.sources.first().url }.toSet())
+        } finally {
+            repo.resetToDefaults()
+            instanceField.set(null, null)
+        }
+    }
 }

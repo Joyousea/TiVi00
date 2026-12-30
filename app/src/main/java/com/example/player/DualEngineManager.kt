@@ -93,6 +93,7 @@ class DualEngineManager(
     private var pendingYoutubeKnownIsLiveHint: Boolean? = null
     private var lastYoutubeRestrictedReason: Boolean = false
     @Volatile private var isYoutubeCoreActive: Boolean = false
+    @Volatile private var isReleased: Boolean = false
     private var lastSwitchRequestIndex: Int = -1
     private var lastSwitchRequestTimeMs: Long = 0L
     private val sniffedStreamCache = ConcurrentHashMap<String, CachedSniffedStream>()
@@ -232,6 +233,7 @@ class DualEngineManager(
         youtubePlayerView?.let { YouTubeCorePlayerController(context, it, youtubeCoreCallbacks) }
 
     fun playChannel(channel: Channel, preferredSourceIndex: Int = 0) {
+        if (isReleased) return
         runOnMainImmediate {
             if (channel.sources.isEmpty()) {
                 listener.onPlaybackError(channel, "当前频道没有可用播放线路")
@@ -262,6 +264,7 @@ class DualEngineManager(
     }
 
     fun switchSource(sourceIndex: Int) {
+        if (isReleased) return
         runOnMainImmediate {
             val channel = currentChannel ?: return@runOnMainImmediate
             if (sourceIndex !in channel.sources.indices) return@runOnMainImmediate
@@ -288,6 +291,7 @@ class DualEngineManager(
 
     /** Plays a chosen video from a YouTube playlist/channel videos list without replacing the saved channel. */
     fun playTemporaryYouTubeVideo(parentChannel: Channel, videoItem: YouTubeStreamResolver.YouTubeVideoItem) {
+        if (isReleased) return
         runOnMainImmediate {
             val watchUrl = videoItem.watchUrl()
             val tempSource = StreamSource(
@@ -357,7 +361,7 @@ class DualEngineManager(
      * Pre-resolves DNS, opens warm HTTP/2 connections for direct HLS streams, and warms YouTube cache.
      */
     fun prewarmAdjacentChannels(channels: List<Channel>, activeIndex: Int) {
-        if (channels.size <= 1) return
+        if (isReleased || channels.size <= 1) return
         val safeIdx = activeIndex.coerceIn(0, channels.lastIndex)
         val neighborIndices = listOf(
             (safeIdx + 1) % channels.size,
@@ -371,6 +375,7 @@ class DualEngineManager(
         prewarmAdjacentJob = scope.launch {
             var warmedYoutubeCount = 0
             for (ch in neighbors) {
+                if (isReleased) return@launch
                 prewarmDnsForChannel(ch)
                 if (ch.sources.isEmpty()) continue
                 val bestIdx = sourceHealthTracker.selectBestInitialIndex(ch.sources, 0)
@@ -382,10 +387,11 @@ class DualEngineManager(
                         exoController.prewarmSource(bestSrc.url, bestSrc.userAgent, bestSrc.referer)
                     }
                     EngineType.WEB -> {
-                        // SmartTube-style zapping: prewarm up to 2 adjacent YouTube channels even when anonymous
-                        // (cookie-free native InnerTube clients avoid bot walls without needing login).
-                        if (warmedYoutubeCount < 2 &&
+                        // Only prewarm up to 1 adjacent direct videoId YouTube channel so multi-MB
+                        // /streams or /videos HTML fetches never compete with active playback or trigger OOM/429.
+                        if (warmedYoutubeCount < 1 &&
                             YouTubeStreamResolver.isYouTubeUrl(bestSrc.url) &&
+                            YouTubeStreamResolver.extractDirectVideoId(bestSrc.url) != null &&
                             youtubeResolver.getCached(bestSrc.url) == null &&
                             !youtubeResolver.isInnerTubeCoolingDown()
                         ) {
@@ -404,6 +410,7 @@ class DualEngineManager(
         youtubeResolveJob = null
         prewarmAdjacentJob?.cancel()
         prewarmAdjacentJob = null
+        if (isReleased) return
         runOnMainImmediate {
             currentChannel = null
             attemptedIndices.clear()
@@ -416,7 +423,15 @@ class DualEngineManager(
     }
 
     fun release() {
-        stopAll()
+        if (isReleased) return
+        isReleased = true
+        currentSessionId = sessionCounter.incrementAndGet()
+        youtubeResolveJob?.cancel()
+        youtubeResolveJob = null
+        prewarmAdjacentJob?.cancel()
+        prewarmAdjacentJob = null
+        mainHandler.removeCallbacksAndMessages(null)
+        abandonAudioFocus()
         scope.cancel()
         exoController.release()
         webController.destroy()
@@ -677,24 +692,38 @@ class DualEngineManager(
                             skipInnerTube = false,
                             knownIsLive = liveHint
                         )
-                        // If a YouTube author list/playlist URL failed direct resolution, fetch its video list
+                        // If a non-live YouTube author list/playlist URL failed direct resolution, fetch its video list
                         // (HTML + RSS + NewPipeExtractor) and resolve the latest/most recent video directly.
+                        // For /streams and /live URLs, resolveChannelVideo already searched /streams + /live HTML + NewPipe,
+                        // so check only the cached playlist here instead of re-downloading multi-MB HTML twice.
+                        val normSourcePath = YouTubeStreamResolver.normalizeYouTubeUrl(source.url)
+                            .substringBefore('?').substringBefore('#').trimEnd('/')
+                        val isStrictLiveUrl = normSourcePath.endsWith("/live", ignoreCase = true) ||
+                            normSourcePath.endsWith("/streams", ignoreCase = true)
                         if (resolved == null && YouTubeStreamResolver.isYouTubePlaylistOrVideosUrl(source.url)) {
-                            val listInfo = runCatching {
-                                youtubeResolver.fetchVideoList(source.url, maxItems = 20)
-                            }.getOrNull()
-                            val latestVideo = listInfo?.videos?.firstOrNull()
-                            if (latestVideo != null) {
+                            val listInfo = if (isStrictLiveUrl) {
+                                youtubeResolver.getCachedPlaylist(source.url)
+                            } else {
+                                youtubeResolver.getCachedPlaylist(source.url) ?: runCatching {
+                                    youtubeResolver.fetchVideoList(source.url, maxItems = 20)
+                                }.getOrNull()
+                            }
+                            val targetVideo = if (isStrictLiveUrl) {
+                                listInfo?.videos?.firstOrNull { it.isLive }
+                            } else {
+                                listInfo?.videos?.firstOrNull()
+                            }
+                            if (targetVideo != null) {
                                 resolved = youtubeResolver.resolve(
-                                    latestVideo.watchUrl(),
+                                    targetVideo.watchUrl(),
                                     maxHeight = effHeight,
                                     skipInnerTube = false,
-                                    knownIsLive = latestVideo.isLive
+                                    knownIsLive = targetVideo.isLive
                                 )
                             }
                         }
                         runOnMainImmediate {
-                            if (sessionId != currentSessionId) return@runOnMainImmediate
+                            if (isReleased || sessionId != currentSessionId) return@runOnMainImmediate
                             val activeCh = currentChannel ?: return@runOnMainImmediate
                             if (resolved == null) {
                                 // Channels whose YouTube /live is offline/empty (e.g. CBS News, Cartoon Network,
@@ -1146,7 +1175,7 @@ class DualEngineManager(
     }
 
     private fun handleFirstFrameRendered(sessionId: Long, ttffMs: Long, rebufferCount: Int) {
-        if (sessionId != currentSessionId) return
+        if (isReleased || sessionId != currentSessionId) return
         val channel = currentChannel ?: return
 
         // Record live TTFF and jitter stats for smart scheduling on future zaps
@@ -1192,7 +1221,7 @@ class DualEngineManager(
     }
 
     private fun handleSessionError(sessionId: Long, reason: String) {
-        if (sessionId != currentSessionId) return
+        if (isReleased || sessionId != currentSessionId) return
         val channel = currentChannel ?: return
 
         // If native takeover failed, blacklist that sniffed URL and fall back cleanly to YouTube cascade or WEB page
@@ -1516,7 +1545,12 @@ class DualEngineManager(
     }
 
     private fun runOnMainImmediate(action: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post(action)
+        if (isReleased) return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (!isReleased) action()
+        } else {
+            mainHandler.post { if (!isReleased) action() }
+        }
     }
 
     @Suppress("DEPRECATION")

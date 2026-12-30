@@ -99,6 +99,9 @@ class ExoPlayerController(
     private var activeSessionId: Long = 0L
 
     @Volatile
+    private var isReleased: Boolean = false
+
+    @Volatile
     private var activeUserAgent: String = DEFAULT_BROWSER_UA
 
     @Volatile
@@ -137,6 +140,7 @@ class ExoPlayerController(
         }
 
         override fun onRenderedFirstFrame() {
+            if (isReleased) return
             val session = activeSessionId
             hasRenderedFirstFrame = true
             frozenTickCount = 0
@@ -154,6 +158,7 @@ class ExoPlayerController(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (isReleased) return
             val session = activeSessionId
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
@@ -185,6 +190,7 @@ class ExoPlayerController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (isReleased) return
             val session = activeSessionId
             if (session == 0L) return
             cancelBufferingTimeout()
@@ -435,7 +441,8 @@ class ExoPlayerController(
         extraHeaders: Map<String, String> = emptyMap(),
         companionAudioUrl: String? = null
     ) {
-        mainHandler.post {
+        if (isReleased) return
+        runOnMainImmediate {
             activeSessionId = sessionId
             cancelBufferingTimeout()
             cancelStallWatchdog()
@@ -466,7 +473,7 @@ class ExoPlayerController(
                 playerView.visibility = View.VISIBLE
                 callbacks.onLoadingStateChanged(sessionId, false)
                 callbacks.onStreamError(sessionId, "组播源需运营商内网或 udpxy 代理")
-                return@post
+                return@runOnMainImmediate
             }
             val preferredMimeType = resolvePreferredMimeType(resolvedUrl)
 
@@ -576,6 +583,7 @@ class ExoPlayerController(
         uris: List<android.net.Uri>,
         mimeType: String? = MimeTypes.VIDEO_MP2T
     ) {
+        if (isReleased) return
         if (uris.isEmpty()) {
             callbacks.onStreamError(sessionId, "录像文件为空或已被删除")
             return
@@ -674,7 +682,8 @@ class ExoPlayerController(
     }
 
     fun setVolume(volume: Float) {
-        mainHandler.post {
+        if (isReleased) return
+        runOnMainImmediate {
             exoPlayer.volume = volume.coerceIn(0f, 1f)
         }
     }
@@ -684,7 +693,8 @@ class ExoPlayerController(
     }
 
     fun pause() {
-        mainHandler.post {
+        if (isReleased) return
+        runOnMainImmediate {
             cancelStallWatchdog()
             exoPlayer.playWhenReady = false
             exoPlayer.pause()
@@ -692,7 +702,8 @@ class ExoPlayerController(
     }
 
     fun resume() {
-        mainHandler.post {
+        if (isReleased) return
+        runOnMainImmediate {
             exoPlayer.playWhenReady = true
             exoPlayer.play()
             if (hasRenderedFirstFrame && exoPlayer.playbackState == Player.STATE_READY) {
@@ -702,6 +713,7 @@ class ExoPlayerController(
     }
 
     fun hardStop(preserveSurface: Boolean = false) {
+        if (isReleased) return
         runOnMainImmediate {
             cancelBufferingTimeout()
             cancelStallWatchdog()
@@ -733,27 +745,38 @@ class ExoPlayerController(
     }
 
     private fun runOnMainImmediate(action: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post(action)
+        if (isReleased) return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (!isReleased) action()
+        } else {
+            mainHandler.post { if (!isReleased) action() }
+        }
     }
 
     fun release() {
+        if (isReleased) return
+        isReleased = true
+        activeSessionId = 0L
         cancelBufferingTimeout()
         cancelStallWatchdog()
         cancelAudioOnlyWatchdog()
-        mainHandler.post {
-            exoPlayer.removeListener(playerListener)
-            playerView.player = null
-            exoPlayer.release()
+        mainHandler.removeCallbacksAndMessages(null)
+        val cleanup = {
+            runCatching { exoPlayer.removeListener(playerListener) }
+            runCatching { playerView.player = null }
+            runCatching { exoPlayer.release() }
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) cleanup() else mainHandler.post { cleanup() }
         runCatching { okHttpClient.connectionPool.evictAll() }
     }
 
     private fun scheduleBufferingTimeout(sessionId: Long) {
         cancelBufferingTimeout()
+        if (isReleased) return
         val timeoutMs = if (hasRenderedFirstFrame) REBUFFER_TIMEOUT_MS else INITIAL_BUFFER_TIMEOUT_MS
         val timeoutSec = timeoutMs / 1000L
         val runnable = Runnable {
-            if (sessionId == activeSessionId && exoPlayer.playbackState == Player.STATE_BUFFERING) {
+            if (!isReleased && sessionId == activeSessionId && exoPlayer.playbackState == Player.STATE_BUFFERING) {
                 callbacks.onLoadingStateChanged(sessionId, false)
                 callbacks.onStreamError(sessionId, "缓冲超时 (${timeoutSec}s)")
             }
@@ -769,10 +792,10 @@ class ExoPlayerController(
 
     private fun scheduleStallWatchdog(sessionId: Long) {
         cancelStallWatchdog()
-        if (sessionId == 0L) return
+        if (isReleased || sessionId == 0L) return
         val runnable = object : Runnable {
             override fun run() {
-                if (sessionId != activeSessionId) return
+                if (isReleased || sessionId != activeSessionId) return
                 if (!hasRenderedFirstFrame || !exoPlayer.playWhenReady || exoPlayer.playbackState != Player.STATE_READY) {
                     return
                 }
@@ -819,9 +842,9 @@ class ExoPlayerController(
      */
     private fun scheduleAudioOnlyWatchdog(sessionId: Long) {
         cancelAudioOnlyWatchdog()
-        if (sessionId == 0L) return
+        if (isReleased || sessionId == 0L) return
         val runnable = Runnable {
-            if (sessionId != activeSessionId) return@Runnable
+            if (isReleased || sessionId != activeSessionId) return@Runnable
             if (hasRenderedFirstFrame || lastObservedVideoWidth > 0) return@Runnable
             if (!exoPlayer.playWhenReady || exoPlayer.playbackState != Player.STATE_READY) return@Runnable
             if (!useSoftwareDecoder && !hasAutoFallenBackToSoftware && activeResolvedUrl.isNotBlank()) {

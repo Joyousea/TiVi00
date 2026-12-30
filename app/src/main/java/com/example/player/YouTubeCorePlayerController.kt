@@ -38,6 +38,7 @@ class YouTubeCorePlayerController(
     @Volatile private var isMutedState: Boolean = false
     @Volatile private var isPausedState: Boolean = false
     @Volatile private var mutedKickAttempted: Boolean = false
+    @Volatile private var isReleased: Boolean = false
     private var youTubePlayer: YouTubePlayer? = null
     private var startupWatchdog: Runnable? = null
     private var autoplayKickRunnable: Runnable? = null
@@ -48,6 +49,7 @@ class YouTubeCorePlayerController(
     }
 
     fun play(sessionId: Long, videoId: String) {
+        if (isReleased) return
         val cleanId = videoId.trim()
         if (cleanId.isBlank()) {
             callbacks.onStreamError(sessionId, "无效的 YouTube 视频 ID")
@@ -87,6 +89,7 @@ class YouTubeCorePlayerController(
                     .build()
                 playerView.initialize(object : AbstractYouTubePlayerListener() {
                     override fun onReady(player: YouTubePlayer) {
+                        if (isReleased) return
                         youTubePlayer = player
                         isInitialized = true
                         isInitializing = false
@@ -104,8 +107,9 @@ class YouTubeCorePlayerController(
                         player: YouTubePlayer,
                         state: PlayerConstants.PlayerState
                     ) {
+                        if (isReleased) return
                         val sid = activeSessionId
-                        if (sid == 0L) return
+                        if (sid == 0L || activeSessionId != sid) return
                         when (state) {
                             PlayerConstants.PlayerState.PLAYING -> {
                                 cancelStartupWatchdog()
@@ -137,8 +141,9 @@ class YouTubeCorePlayerController(
                         player: YouTubePlayer,
                         error: PlayerConstants.PlayerError
                     ) {
+                        if (isReleased) return
                         val sid = activeSessionId
-                        if (sid == 0L) return
+                        if (sid == 0L || activeSessionId != sid) return
                         cancelStartupWatchdog()
                         cancelAutoplayKick()
                         callbacks.onLoadingStateChanged(sid, false)
@@ -168,6 +173,7 @@ class YouTubeCorePlayerController(
     }
 
     fun pause() {
+        if (isReleased) return
         runOnMain {
             isPausedState = true
             runCatching { youTubePlayer?.pause() }
@@ -175,6 +181,7 @@ class YouTubeCorePlayerController(
     }
 
     fun resume() {
+        if (isReleased) return
         runOnMain {
             isPausedState = false
             runCatching { youTubePlayer?.play() }
@@ -183,6 +190,7 @@ class YouTubeCorePlayerController(
 
     fun setMuted(muted: Boolean) {
         isMutedState = muted
+        if (isReleased) return
         runOnMain {
             runCatching {
                 if (muted) youTubePlayer?.mute() else youTubePlayer?.unMute()
@@ -191,6 +199,7 @@ class YouTubeCorePlayerController(
     }
 
     fun stopAndHide() {
+        if (isReleased) return
         runOnMain {
             cancelStartupWatchdog()
             cancelAutoplayKick()
@@ -204,21 +213,27 @@ class YouTubeCorePlayerController(
     }
 
     fun release() {
-        runOnMain {
-            cancelStartupWatchdog()
-            cancelAutoplayKick()
-            activeSessionId = 0L
+        if (isReleased) return
+        isReleased = true
+        activeSessionId = 0L
+        pendingVideoId = null
+        cancelStartupWatchdog()
+        cancelAutoplayKick()
+        mainHandler.removeCallbacksAndMessages(null)
+        val cleanup = {
             youTubePlayer = null
             isInitialized = false
             isInitializing = false
             runCatching { playerView.release() }
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) cleanup() else mainHandler.post { cleanup() }
     }
 
     private fun scheduleAutoplayKick(sessionId: Long, videoId: String) {
         cancelAutoplayKick()
+        if (isReleased) return
         val task = Runnable {
-            if (activeSessionId != sessionId || firstFrameNotified || isPausedState || mutedKickAttempted) return@Runnable
+            if (isReleased || activeSessionId != sessionId || firstFrameNotified || isPausedState || mutedKickAttempted) return@Runnable
             val p = youTubePlayer ?: return@Runnable
             mutedKickAttempted = true
             runCatching {
@@ -238,8 +253,9 @@ class YouTubeCorePlayerController(
 
     private fun scheduleStartupWatchdog(sessionId: Long) {
         cancelStartupWatchdog()
+        if (isReleased) return
         val task = Runnable {
-            if (activeSessionId != sessionId || firstFrameNotified) return@Runnable
+            if (isReleased || activeSessionId != sessionId || firstFrameNotified) return@Runnable
             cancelAutoplayKick()
             callbacks.onLoadingStateChanged(sessionId, false)
             callbacks.onStreamError(sessionId, "YouTube 核心播放器超时")
@@ -254,7 +270,12 @@ class YouTubeCorePlayerController(
     }
 
     private fun runOnMain(action: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post(action)
+        if (isReleased) return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (!isReleased) action()
+        } else {
+            mainHandler.post { if (!isReleased) action() }
+        }
     }
 
     companion object {

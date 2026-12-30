@@ -238,6 +238,9 @@ class YouTubeStreamResolver(
     suspend fun prewarm(rawUrl: String) {
         val trimmed = normalizeYouTubeUrl(rawUrl)
         if (!isYouTubeUrl(trimmed)) return
+        // Only prewarm direct videoId URLs in the background; skip multi-MB /streams, /videos, /playlists, /live HTML pages
+        // so background zapping hints never starve active playback bandwidth, trigger 429 limits, or cause OOM spikes.
+        if (extractDirectVideoId(trimmed) == null) return
         if (getCached(trimmed) != null) return
         if (isInnerTubeCoolingDown()) return
         runCatching { resolve(trimmed) }
@@ -655,7 +658,7 @@ class YouTubeStreamResolver(
         }
     }.getOrNull()
 
-    private fun resolveChannelVideo(rawUrl: String): ParsedVideo? {
+    private suspend fun resolveChannelVideo(rawUrl: String): ParsedVideo? {
         getCachedParsedVideoHint(rawUrl)?.let { return it }
         val normalized = normalizeYouTubeUrl(rawUrl)
         val withoutQuery = normalized.substringBefore('?').substringBefore('#').trimEnd('/')
@@ -703,6 +706,11 @@ class YouTubeStreamResolver(
         // First pass: for /live or /streams URLs, strictly pick ONLY genuinely live broadcasts
         // so news channels like CTS/TVB never accidentally fall onto a random clip or promo.
         if (wantsLive) {
+            getCachedPlaylist(rawUrl)?.videos?.firstOrNull { it.isLive }?.let { cachedLive ->
+                val parsed = ParsedVideo(cachedLive.videoId, isLive = true, source = "livePlaylistCache")
+                storeParsedVideoHint(rawUrl, normalized, parsed)
+                return parsed
+            }
             val candidates = buildList {
                 add(normalized)
                 addAll(buildChannelFallbackUrls(normalized))
@@ -712,14 +720,32 @@ class YouTubeStreamResolver(
             val liveCandidates = candidates
                 .filterNot { VIDEOS_TAIL_REGEX.containsMatchIn(it.substringBefore('?').trimEnd('/')) }
                 .sortedBy { if (STREAMS_TAIL_REGEX.containsMatchIn(it.substringBefore('?').trimEnd('/'))) 0 else 1 }
+            val fallbackTitle = deriveFallbackTitle(normalized)
             for (candidate in liveCandidates) {
                 val html = fetchHtmlBounded(encodeYouTubeUrl(candidate), useDesktopUa = true)
                 if (!html.isNullOrBlank()) {
                     harvestVisitorData(html)
+                    // Cache any parsed stream/video list right away so callers never re-download the same 3-4MB HTML.
+                    extractPlaylistFromHtml(html, normalized, fallbackTitle, maxItems = 40)
+                        ?.takeIf { it.videos.isNotEmpty() }
+                        ?.let { storePlaylistCache(rawUrl, normalized, it) }
                     extractVideoIdFromHtml(html, preferLiveOnly = true)?.let { parsed ->
                         storeParsedVideoHint(rawUrl, normalized, parsed)
                         return parsed
                     }
+                }
+            }
+            // Fallback: if desktop HTML hit consent/bot-check or changed badge structure, query NewPipeExtractor directly
+            // and pick the first genuinely live stream (still caching the list for the drawer).
+            val npList = runCatching {
+                NewPipeYouTubeExtractor.extractVideoList(normalized, maxItems = 20)
+            }.getOrNull()
+            if (npList != null && npList.videos.isNotEmpty()) {
+                storePlaylistCache(rawUrl, normalized, npList)
+                npList.videos.firstOrNull { it.isLive }?.let { liveItem ->
+                    val parsed = ParsedVideo(liveItem.videoId, isLive = true, source = "newpipeLive")
+                    storeParsedVideoHint(rawUrl, normalized, parsed)
+                    return parsed
                 }
             }
             // Do not silently substitute a random VOD upload from /videos when the user asked for /live.
@@ -892,7 +918,8 @@ class YouTubeStreamResolver(
         val adaptiveAudioUrl: String? = null,
         val adaptiveVideoHeight: Int = 0,
         val fallbackProgressiveUrl: String? = null,
-        val isLowResFallback: Boolean = false
+        val isLowResFallback: Boolean = false,
+        val isTransientFallback: Boolean = false
     )
 
     private data class SingleClientResponse(
@@ -949,6 +976,7 @@ class YouTubeStreamResolver(
                             sapisid = if (allowCookies) sapisid else null
                         )
                         var winner: InnerTubeAttemptResult? = null
+                        var transientCandidate: InnerTubeAttemptResult? = null
                         // Native googlevideo URLs carry their own cryptographic auth params;
                         // attaching WebView cookies to mobile client media URLs can trigger HTTP 403.
                         val streamHeaders = buildMap {
@@ -966,15 +994,30 @@ class YouTubeStreamResolver(
                         if (!resp.streamUrl.isNullOrBlank()) {
                             val isHls = resp.streamUrl.contains("manifest.googlevideo.com", true) ||
                                 resp.streamUrl.contains(".m3u8", true)
-                            if (probeStream(resp.streamUrl, streamHeaders, isHls) == ProbeOutcome.VALID) {
-                                clientCooldownUntilMs.remove(client.clientName)
-                                winner = InnerTubeAttemptResult(
-                                    streamUrl = resp.streamUrl,
-                                    userAgent = client.userAgent,
-                                    streamHeaders = streamHeaders,
-                                    requiresLogin = false,
-                                    clientName = client.clientName
-                                )
+                            when (probeStream(resp.streamUrl, streamHeaders, isHls)) {
+                                ProbeOutcome.VALID -> {
+                                    clientCooldownUntilMs.remove(client.clientName)
+                                    winner = InnerTubeAttemptResult(
+                                        streamUrl = resp.streamUrl,
+                                        userAgent = client.userAgent,
+                                        streamHeaders = streamHeaders,
+                                        requiresLogin = false,
+                                        clientName = client.clientName
+                                    )
+                                }
+                                ProbeOutcome.TRANSIENT_ERROR -> {
+                                    if (transientCandidate == null) {
+                                        transientCandidate = InnerTubeAttemptResult(
+                                            streamUrl = resp.streamUrl,
+                                            userAgent = client.userAgent,
+                                            streamHeaders = streamHeaders,
+                                            requiresLogin = false,
+                                            clientName = client.clientName,
+                                            isTransientFallback = true
+                                        )
+                                    }
+                                }
+                                ProbeOutcome.INVALID -> Unit
                             }
                         }
 
@@ -1001,44 +1044,79 @@ class YouTubeStreamResolver(
                                     adaptiveVideoHeight = pair.videoHeight,
                                     fallbackProgressiveUrl = resp.fallbackMuxedUrl
                                 )
+                            } else if (transientCandidate == null &&
+                                videoOutcome != ProbeOutcome.INVALID &&
+                                audioOutcome != ProbeOutcome.INVALID
+                            ) {
+                                transientCandidate = InnerTubeAttemptResult(
+                                    userAgent = client.userAgent,
+                                    streamHeaders = streamHeaders,
+                                    requiresLogin = false,
+                                    clientName = client.clientName,
+                                    adaptiveVideoUrl = pair.videoUrl,
+                                    adaptiveAudioUrl = pair.audioUrl,
+                                    adaptiveVideoHeight = pair.videoHeight,
+                                    fallbackProgressiveUrl = resp.fallbackMuxedUrl,
+                                    isTransientFallback = true
+                                )
                             }
                         }
 
                         // Priority 3: retain working progressive MP4 (e.g. 360p itag=18) instead of discarding it
                         // when neither HLS nor adaptive HD pair is playable.
                         if (winner == null && !resp.fallbackMuxedUrl.isNullOrBlank()) {
-                            if (probeStream(resp.fallbackMuxedUrl, streamHeaders, isHls = false) == ProbeOutcome.VALID) {
-                                clientCooldownUntilMs.remove(client.clientName)
-                                winner = InnerTubeAttemptResult(
-                                    streamUrl = resp.fallbackMuxedUrl,
-                                    userAgent = client.userAgent,
-                                    streamHeaders = streamHeaders,
-                                    requiresLogin = false,
-                                    clientName = client.clientName,
-                                    isLowResFallback = !preferLive
-                                )
+                            when (probeStream(resp.fallbackMuxedUrl, streamHeaders, isHls = false)) {
+                                ProbeOutcome.VALID -> {
+                                    clientCooldownUntilMs.remove(client.clientName)
+                                    winner = InnerTubeAttemptResult(
+                                        streamUrl = resp.fallbackMuxedUrl,
+                                        userAgent = client.userAgent,
+                                        streamHeaders = streamHeaders,
+                                        requiresLogin = false,
+                                        clientName = client.clientName,
+                                        isLowResFallback = !preferLive
+                                    )
+                                }
+                                ProbeOutcome.TRANSIENT_ERROR -> {
+                                    if (transientCandidate == null) {
+                                        transientCandidate = InnerTubeAttemptResult(
+                                            streamUrl = resp.fallbackMuxedUrl,
+                                            userAgent = client.userAgent,
+                                            streamHeaders = streamHeaders,
+                                            requiresLogin = false,
+                                            clientName = client.clientName,
+                                            isLowResFallback = !preferLive,
+                                            isTransientFallback = true
+                                        )
+                                    }
+                                }
+                                ProbeOutcome.INVALID -> Unit
                             }
                         }
 
+                        val effectiveWinner = winner ?: transientCandidate
                         // Only cool down a client when the player API itself blocked/failed with NO stream URLs,
-                        // never when a single video's media probe returned 403.
-                        if (winner == null && resp.streamUrl.isNullOrBlank() && resp.adaptivePair == null &&
+                        // never when a single video's media probe returned 403 or timed out.
+                        if (effectiveWinner == null && resp.streamUrl.isNullOrBlank() && resp.adaptivePair == null &&
                             resp.fallbackMuxedUrl.isNullOrBlank() && resp.blocked && !hasAuth
                         ) {
                             clientCooldownUntilMs[client.clientName] =
                                 System.currentTimeMillis() + CLIENT_COOLDOWN_MS
                         }
-                        resultsChannel.trySend(resp to winner)
+                        resultsChannel.trySend(resp to effectiveWinner)
                     }
                 }
 
                 var loginRequiredHits = 0
                 var triedCount = 0
                 var bestFallbackWinner: InnerTubeAttemptResult? = null
+                var bestTransientWinner: InnerTubeAttemptResult? = null
                 var fallbackDeadlineMs = Long.MAX_VALUE
                 try {
                     while (triedCount < jobs.size) {
                         val remainingWait = if (bestFallbackWinner != null) {
+                            (fallbackDeadlineMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                        } else if (bestTransientWinner != null) {
                             (fallbackDeadlineMs - System.currentTimeMillis()).coerceAtLeast(0L)
                         } else {
                             Long.MAX_VALUE
@@ -1051,11 +1129,20 @@ class YouTubeStreamResolver(
                         val (resp, winner) = received
                         triedCount += 1
                         if (winner != null) {
-                            if (!winner.isLowResFallback) {
+                            if (!winner.isLowResFallback && !winner.isTransientFallback) {
                                 jobs.forEach { it.cancel() }
                                 return@coroutineScope winner
                             }
-                            if (bestFallbackWinner == null) {
+                            if (winner.isTransientFallback) {
+                                if (bestTransientWinner == null ||
+                                    (bestTransientWinner.isLowResFallback && !winner.isLowResFallback)
+                                ) {
+                                    bestTransientWinner = winner
+                                    if (bestFallbackWinner == null) {
+                                        fallbackDeadlineMs = System.currentTimeMillis() + LOW_RES_UPGRADE_GRACE_MS
+                                    }
+                                }
+                            } else if (bestFallbackWinner == null) {
                                 bestFallbackWinner = winner
                                 fallbackDeadlineMs = System.currentTimeMillis() + LOW_RES_UPGRADE_GRACE_MS
                             }
@@ -1063,7 +1150,7 @@ class YouTubeStreamResolver(
                         if (resp.loginRequired) loginRequiredHits += 1
                     }
                     jobs.forEach { it.cancel() }
-                    bestFallbackWinner ?: InnerTubeAttemptResult(
+                    bestFallbackWinner ?: bestTransientWinner ?: InnerTubeAttemptResult(
                         requiresLogin = triedCount > 0 && loginRequiredHits >= (triedCount + 1) / 2
                     )
                 } finally {
@@ -1099,9 +1186,9 @@ class YouTubeStreamResolver(
             source.request(64)
             val headBytes = minOf(source.buffer.size, 64L)
             if (headBytes <= 0L) return ProbeOutcome.INVALID
-            val head = source.buffer.readUtf8(headBytes).trimStart()
+            val head = source.buffer.readUtf8(headBytes).removePrefix("\uFEFF").trimStart()
             val valid = if (isHls) {
-                head.startsWith("#EXTM3U")
+                isValidHlsProbeHead(head)
             } else {
                 val isHtml = contentType.contains("text/html") || head.startsWith("<")
                 !isHtml && (
@@ -1689,10 +1776,21 @@ class YouTubeStreamResolver(
 
         fun deriveFallbackTitle(rawUrl: String): String {
             val trimmed = rawUrl.trim()
+            val listId = extractPlaylistIdFromUrl(trimmed)
+            if (isSinglePlaylistUrl(trimmed) && !listId.isNullOrBlank()) {
+                return "YouTube 播放列表 (${listId.take(8)})"
+            }
             HANDLE_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { rawHandle ->
                 val decoded = runCatching { URLDecoder.decode(rawHandle, "UTF-8") }.getOrDefault(rawHandle)
                 val clean = cleanTitle(decoded)
-                if (clean.isNotBlank()) return clean
+                if (clean.isNotBlank()) {
+                    val pathOnly = trimmed.substringBefore('?').substringBefore('#').trimEnd('/')
+                    return when {
+                        VIDEOS_TAIL_REGEX.containsMatchIn(pathOnly) -> "$clean (视频)"
+                        PLAYLISTS_TAIL_REGEX.containsMatchIn(pathOnly) -> "$clean (列表)"
+                        else -> clean
+                    }
+                }
             }
             val directId = extractDirectVideoId(trimmed)
             if (directId != null) {
@@ -1704,6 +1802,9 @@ class YouTubeStreamResolver(
             }
             return "YouTube 直播"
         }
+
+        internal fun isValidHlsProbeHead(head: String): Boolean =
+            head.removePrefix("\uFEFF").trimStart().startsWith("#EXTM3U")
 
         fun extractTitleFromHtml(html: String): String? {
             val og = OG_TITLE_REGEX.find(html)?.groupValues?.getOrNull(1)
@@ -1789,9 +1890,9 @@ class YouTubeStreamResolver(
         }
 
         /** Extracts a balanced top-level JSON object starting right after the given marker substring. */
-        fun extractBalancedJsonObject(html: String, marker: String): String? {
-            if (html.isBlank()) return null
-            val markerIdx = html.indexOf(marker)
+        fun extractBalancedJsonObject(html: String, marker: String, searchFrom: Int = 0): String? {
+            if (html.isBlank() || searchFrom >= html.length) return null
+            val markerIdx = html.indexOf(marker, searchFrom.coerceAtLeast(0))
             if (markerIdx < 0) return null
             val openIdx = html.indexOf('{', markerIdx + marker.length)
             if (openIdx < 0) return null
@@ -1868,7 +1969,7 @@ class YouTubeStreamResolver(
                 if (idx >= html.length) return null
                 val first = html[idx]
                 if (first == '{') {
-                    extractBalancedJsonObject(html.substring(markerIdx), marker)?.let { return it }
+                    extractBalancedJsonObject(html, marker, markerIdx)?.let { return it }
                 } else if (first == '\'' || first == '"') {
                     decodeJsStringLiteral(html, idx, first)
                         ?.trim()

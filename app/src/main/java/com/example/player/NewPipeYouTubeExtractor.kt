@@ -53,8 +53,8 @@ object NewPipeYouTubeExtractor {
 
     private const val NEWPIPE_RELEASE_API = "https://api.github.com/repos/TeamNewPipe/NewPipe/releases/latest"
     private const val EXTRACTOR_RELEASE_API = "https://api.github.com/repos/TeamNewPipe/NewPipeExtractor/releases/latest"
-    private const val EXTRACT_TIMEOUT_MS = 12_000L
-    private const val PLAYLIST_TIMEOUT_MS = 12_000L
+    private const val EXTRACT_TIMEOUT_MS = 8_000L
+    private const val PLAYLIST_TIMEOUT_MS = 8_000L
     private const val UPDATE_CHECK_TIMEOUT_MS = 6_000L
     private const val LOG_TAG = "NewPipeYT"
     private val PLAYLISTS_TAIL_REGEX = Regex("""/playlists/?$""", RegexOption.IGNORE_CASE)

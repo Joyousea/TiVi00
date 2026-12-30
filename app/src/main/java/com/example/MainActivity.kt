@@ -78,9 +78,13 @@ import com.example.ui.SourcePickerAdapter
 import com.example.ui.SourcePickerEntry
 import com.example.utils.NetworkUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -193,7 +197,7 @@ class MainActivity : AppCompatActivity() {
     private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     private val sleepTimerTickRunnable = object : Runnable {
         override fun run() {
-            if (sleepTimerEndElapsedMs <= 0L) return
+            if (isFinishing || isDestroyed || sleepTimerEndElapsedMs <= 0L) return
             val remainingMs = sleepTimerEndElapsedMs - SystemClock.elapsedRealtime()
             if (remainingMs <= 0L) {
                 sleepTimerMinutes = 0
@@ -245,15 +249,19 @@ class MainActivity : AppCompatActivity() {
         })
     }
     private val hideGestureHudRunnable = Runnable {
+        if (isFinishing || isDestroyed) return@Runnable
         binding.mobileGestureHud.animate().cancel()
         binding.mobileGestureHud.animate().alpha(0f).setDuration(180L).withEndAction {
+            if (isFinishing || isDestroyed) return@withEndAction
             binding.mobileGestureHud.visibility = View.GONE
             binding.mobileGestureHud.alpha = 1f
         }.start()
     }
     private val hideUnlockBtnRunnable = Runnable {
+        if (isFinishing || isDestroyed) return@Runnable
         binding.btnMobileUnlock.animate().cancel()
         binding.btnMobileUnlock.animate().alpha(0f).setDuration(180L).withEndAction {
+            if (isFinishing || isDestroyed) return@withEndAction
             binding.btnMobileUnlock.visibility = View.GONE
             binding.btnMobileUnlock.alpha = 1f
         }.start()
@@ -265,6 +273,7 @@ class MainActivity : AppCompatActivity() {
     private val touchSlop by lazy { ViewConfiguration.get(this).scaledTouchSlop }
 
     private val pendingSingleTapRunnable = Runnable {
+        if (isFinishing || isDestroyed) return@Runnable
         if (!isDrawerVisible() && !isManageDialogVisible() && !isNativeImportVisible() && !dualEngine.webController.isRawMode && !isCurrentlyInPip()) {
             toggleHudVisibility()
         }
@@ -272,6 +281,7 @@ class MainActivity : AppCompatActivity() {
 
     private val clockTickRunnable = object : Runnable {
         override fun run() {
+            if (isFinishing || isDestroyed) return
             if (binding.topRightQuickBar.visibility == View.VISIBLE || binding.osdContainer.visibility == View.VISIBLE) {
                 binding.tvOsdClock.text = clockFormat.format(Date())
                 mainHandler.postDelayed(this, 30_000L)
@@ -280,11 +290,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val channelSwitchRunnable = Runnable {
+        if (isFinishing || isDestroyed) return@Runnable
         isSwitchPending = false
         if (previewChannelIndex in allChannels.indices) playChannelAtIndex(previewChannelIndex)
     }
 
     private val hideOsdRunnable = Runnable {
+        if (isFinishing || isDestroyed) return@Runnable
         val offsetY = dpToPx(12f)
         binding.osdContainer.animate().cancel()
         binding.osdContainer.animate()
@@ -293,6 +305,7 @@ class MainActivity : AppCompatActivity() {
             .setDuration(220L)
             .setInterpolator(appleEaseIn)
             .withEndAction {
+                if (isFinishing || isDestroyed) return@withEndAction
                 binding.osdContainer.visibility = View.GONE
                 binding.osdContainer.translationY = 0f
                 binding.tvOsdCurrentProgram.visibility = View.GONE
@@ -308,6 +321,7 @@ class MainActivity : AppCompatActivity() {
             .setDuration(220L)
             .setInterpolator(appleEaseIn)
             .withEndAction {
+                if (isFinishing || isDestroyed) return@withEndAction
                 binding.topRightQuickBar.visibility = View.GONE
                 binding.topRightQuickBar.translationY = 0f
             }.start()
@@ -318,25 +332,30 @@ class MainActivity : AppCompatActivity() {
             .setDuration(200L)
             .setInterpolator(appleEaseIn)
             .withEndAction {
+                if (isFinishing || isDestroyed) return@withEndAction
                 binding.mobileRightDock.visibility = View.GONE
                 binding.mobileRightDock.translationX = 0f
             }.start()
         binding.hudScrimTop.animate().cancel()
         binding.hudScrimTop.animate().alpha(0f).setDuration(240L).withEndAction {
+            if (isFinishing || isDestroyed) return@withEndAction
             binding.hudScrimTop.visibility = View.GONE
             binding.hudScrimTop.alpha = 1f
         }.start()
         binding.hudScrimBottom.animate().cancel()
         binding.hudScrimBottom.animate().alpha(0f).setDuration(240L).withEndAction {
+            if (isFinishing || isDestroyed) return@withEndAction
             binding.hudScrimBottom.visibility = View.GONE
             binding.hudScrimBottom.alpha = 1f
         }.start()
     }
 
     private val numericCommitRunnable = Runnable {
+        if (isFinishing || isDestroyed) return@Runnable
         val number = numericBuffer.toString().toIntOrNull()
         numericBuffer.clear()
         binding.numericJumpCard.animate().alpha(0f).scaleX(0.95f).scaleY(0.95f).setDuration(140L).withEndAction {
+            if (isFinishing || isDestroyed) return@withEndAction
             binding.numericJumpCard.visibility = View.GONE
             binding.numericJumpCard.alpha = 1f
             binding.numericJumpCard.scaleX = 1f
@@ -349,6 +368,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val longPressRunnable = Runnable {
+        if (isFinishing || isDestroyed) return@Runnable
         if (!touchMoved && !isDrawerVisible() && !isManageDialogVisible() && !isNativeImportVisible() && !dualEngine.webController.isRawMode && !isCurrentlyInPip()) {
             longPressTriggered = true
             mainHandler.removeCallbacks(pendingSingleTapRunnable)
@@ -359,6 +379,7 @@ class MainActivity : AppCompatActivity() {
 
     private val dualEngineListener = object : DualEngineManager.Listener {
         override fun onEngineChanged(channel: Channel, sourceIndex: Int, engineType: EngineType) {
+            if (isFinishing || isDestroyed) return
             if (!isCurrentlyInPip()) {
                 showLoadingCurtain(channel, sourceIndex, engineType)
                 val idx = allChannels.indexOfFirst { it.id == channel.id }.takeIf { it >= 0 } ?: currentChannelIndex
@@ -368,10 +389,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onLoadingChanged(isLoading: Boolean) {
+            if (isFinishing || isDestroyed) return
             binding.curtainSpinner.visibility = if (isLoading && !isCurrentlyInPip()) View.VISIBLE else View.GONE
         }
 
         override fun onFirstFrameRendered(channel: Channel, sourceIndex: Int) {
+            if (isFinishing || isDestroyed) return
             fadeOutLoadingCurtain()
             val quality = resolveRealQualityLabel(dualEngine.getCurrentEngineType())
             if (quality != null && binding.osdContainer.visibility == View.VISIBLE) {
@@ -384,13 +407,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onOsdNotice(message: String) {
-            if (isCurrentlyInPip()) return
+            if (isFinishing || isDestroyed || isCurrentlyInPip()) return
             val ch = dualEngine.getCurrentChannel() ?: return showToast(message)
             val idx = allChannels.indexOfFirst { it.id == ch.id }.takeIf { it >= 0 } ?: currentChannelIndex
             showOsd(ch, idx, dualEngine.getCurrentSourceIndex(), dualEngine.getCurrentEngineType(), message)
         }
 
         override fun onPlaybackError(channel: Channel, reason: String) {
+            if (isFinishing || isDestroyed) return
             binding.curtainSpinner.visibility = View.GONE
             fadeOutLoadingCurtain()
             if (isCurrentlyInPip()) return
@@ -848,9 +872,27 @@ class MainActivity : AppCompatActivity() {
         sleepTimerMinutes = 0
         sleepTimerEndElapsedMs = 0L
         mainHandler.removeCallbacksAndMessages(null)
+        if (::binding.isInitialized) {
+            listOf(
+                binding.mobileGestureHud,
+                binding.btnMobileUnlock,
+                binding.osdContainer,
+                binding.topRightQuickBar,
+                binding.mobileRightDock,
+                binding.hudScrimTop,
+                binding.hudScrimBottom,
+                binding.numericJumpCard,
+                binding.nativeImportOverlay,
+                binding.sourcePickerOverlay,
+                binding.manageDialogOverlay,
+                binding.qrZoomOverlay,
+                binding.overlayLoadingCurtain,
+                binding.dvrOverlay
+            ).forEach { it.animate().cancel() }
+        }
         stopLocalWebServer()
         if (::streamRecorder.isInitialized) streamRecorder.release()
-        dualEngine.release()
+        if (::dualEngine.isInitialized) dualEngine.release()
         super.onDestroy()
     }
 
@@ -2254,13 +2296,21 @@ class MainActivity : AppCompatActivity() {
                 runCatching {
                     val savedChannels = mutableListOf<Channel>()
                     val favIdsToAdd = mutableListOf<String>()
-                    for (rawUrl in ytUrls) {
-                        val normalized = YouTubeStreamResolver.normalizeYouTubeUrl(rawUrl)
-                        if (!normalized.startsWith("http://", true) && !normalized.startsWith("https://", true)) {
-                            continue
-                        }
-                        val title = youtubeMetaResolver.fetchFriendlyTitle(normalized)
-                            .ifBlank { YouTubeStreamResolver.deriveFallbackTitle(normalized) }
+                    val normalizedUrls = ytUrls
+                        .map { YouTubeStreamResolver.normalizeYouTubeUrl(it) }
+                        .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
+                        .distinct()
+                    val resolvedEntries = coroutineScope {
+                        normalizedUrls.map { normalized ->
+                            async {
+                                val title = withTimeoutOrNull(4_500L) {
+                                    runCatching { youtubeMetaResolver.fetchFriendlyTitle(normalized) }.getOrNull()
+                                }.orEmpty().ifBlank { YouTubeStreamResolver.deriveFallbackTitle(normalized) }
+                                normalized to title
+                            }
+                        }.awaitAll()
+                    }
+                    for ((normalized, title) in resolvedEntries) {
                         val channelId = "yt_${Integer.toHexString(normalized.hashCode())}"
                         val channel = Channel(
                             id = channelId,
@@ -2777,7 +2827,7 @@ class MainActivity : AppCompatActivity() {
         if (allChannels.isEmpty()) return showToast("频道列表为空")
         hideOsdImmediate()
         isDrawerClosing = false
-        val cur = allChannels.getOrNull(currentChannelIndex) ?: allChannels.first()
+        val cur = allChannels.getOrNull(currentChannelIndex) ?: allChannels.firstOrNull() ?: return showToast("频道列表为空")
         val favIds = repository.getFavoriteChannelIdsSnapshot()
         groupEntries = buildGroupEntries(allChannels, favIds)
         val resolvedGroupName = resolveDrawerReturnGroupName(

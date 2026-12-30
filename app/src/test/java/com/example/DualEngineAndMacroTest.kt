@@ -1432,5 +1432,40 @@ class DualEngineAndMacroTest {
         }
         assertEquals(2, verifiedScripts)
     }
+
+    @Test
+    fun `regression fixes prevent global WebView timer freeze, handle HLS BOM, scan JSON by offset, and distinguish fallback titles`() {
+        val yt = com.example.player.YouTubeStreamResolver
+
+        // 1) extractBalancedJsonObject with searchFrom skips earlier occurrences without allocating substrings
+        val sampleHtml = """var ytInitialData = {"skip":true}; var ytInitialData = {"nested":{"ok":1},"arr":[1,2]};"""
+        val secondIdx = sampleHtml.lastIndexOf("var ytInitialData =")
+        val extracted = yt.extractBalancedJsonObject(sampleHtml, "var ytInitialData =", secondIdx)
+        assertEquals("""{"nested":{"ok":1},"arr":[1,2]}""", extracted)
+
+        // 2) isValidHlsProbeHead tolerates UTF-8 BOM and leading whitespace
+        assertTrue(yt.isValidHlsProbeHead("\uFEFF#EXTM3U\n#EXT-X-VERSION:3"))
+        assertTrue(yt.isValidHlsProbeHead("  \n#EXTM3U"))
+        assertFalse(yt.isValidHlsProbeHead("<!DOCTYPE html><html>"))
+
+        // 3) deriveFallbackTitle produces distinct names for playlists and author tabs
+        val pl1 = yt.deriveFallbackTitle("https://www.youtube.com/playlist?list=PL1234567890")
+        val pl2 = yt.deriveFallbackTitle("https://www.youtube.com/playlist?list=PL9999999999")
+        assertTrue(pl1 != pl2)
+        val videosTitle = yt.deriveFallbackTitle("https://www.youtube.com/@bbc/videos")
+        val playlistsTitle = yt.deriveFallbackTitle("https://www.youtube.com/@bbc/playlists")
+        assertTrue(videosTitle != playlistsTitle)
+
+        // 4) WebViewController must never invoke global pauseTimers()/resumeTimers() (freezes YouTubePlayerView)
+        val wvFile = listOf(
+            java.io.File("src/main/java/com/example/player/WebViewController.kt"),
+            java.io.File("app/src/main/java/com/example/player/WebViewController.kt")
+        ).firstOrNull { it.exists() }
+        if (wvFile != null) {
+            val code = wvFile.readText()
+            assertFalse("WebViewController must not call webView.pauseTimers()", code.contains("webView.pauseTimers()"))
+            assertFalse("WebViewController must not call webView.resumeTimers()", code.contains("webView.resumeTimers()"))
+        }
+    }
 }
 
