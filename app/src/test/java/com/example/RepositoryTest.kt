@@ -228,6 +228,7 @@ class RepositoryTest {
         }
         instanceField.set(null, null)
         val repo = Repository.getInstance(context)
+        val gson = com.google.gson.Gson()
         val customSub = "https://custom.example.com/my.m3u"
         val customScript = com.example.model.UserScript(
             id = "user_custom_1",
@@ -249,8 +250,7 @@ class RepositoryTest {
         }
         try {
             java.io.File(context.filesDir, "config.json").writeText(
-                com.example.data.local.JsonCodec.json.encodeToString(
-                    com.example.model.AppConfig.serializer(),
+                gson.toJson(
                     com.example.model.AppConfig(
                         subscriptions = listOf(
                             customSub,
@@ -261,16 +261,10 @@ class RepositoryTest {
                 )
             )
             java.io.File(context.filesDir, "scripts.json").writeText(
-                com.example.data.local.JsonCodec.json.encodeToString(
-                    kotlinx.serialization.builtins.ListSerializer(com.example.model.UserScript.serializer()),
-                    listOf(customScript)
-                )
+                gson.toJson(listOf(customScript))
             )
             java.io.File(context.filesDir, "channels.json").writeText(
-                com.example.data.local.JsonCodec.json.encodeToString(
-                    kotlinx.serialization.builtins.ListSerializer(com.example.model.Channel.serializer()),
-                    listOf(customChannel)
-                )
+                gson.toJson(listOf(customChannel))
             )
 
             initializedField.setBoolean(repo, false)
@@ -693,6 +687,7 @@ class RepositoryTest {
 
         // 2) Legacy upgrade migration: persisted channels.json with 3-5 YouTube lines collapses cleanly
         //    while user-imported YouTube channels remain strictly exempt.
+        val gson = com.google.gson.Gson()
         val legacyTvbs = com.example.model.Channel(
             id = "custom_legacy_tvbs",
             name = "TVBS 新闻台 (24H)",
@@ -751,10 +746,7 @@ class RepositoryTest {
 
         try {
             java.io.File(context.filesDir, "channels.json").writeText(
-                com.example.data.local.JsonCodec.json.encodeToString(
-                    kotlinx.serialization.builtins.ListSerializer(com.example.model.Channel.serializer()),
-                    listOf(legacyTvbs, legacyBabyBus, legacyMergedBbc, userImportedYtGroup, userImportedCustom)
-                )
+                gson.toJson(listOf(legacyTvbs, legacyBabyBus, legacyMergedBbc, userImportedYtGroup, userImportedCustom))
             )
             initializedField.setBoolean(repo, false)
             repo.initialize()
