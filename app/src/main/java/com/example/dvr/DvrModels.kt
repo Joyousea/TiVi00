@@ -1,11 +1,15 @@
 package com.example.dvr
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 enum class DvrStorageType {
     INTERNAL_APP,
     REMOVABLE_APP,
     SAF_TREE
 }
 
+@Serializable
 data class DvrStorageLocation(
     val id: String,
     val label: String,
@@ -17,6 +21,7 @@ data class DvrStorageLocation(
     val isAvailable: Boolean = true
 )
 
+@Serializable
 enum class DvrRecordFormat(
     val displayName: String,
     val shortBadge: String,
@@ -41,6 +46,7 @@ enum class DvrRecordFormat(
     )
 }
 
+@Serializable
 enum class DvrQualityPolicy(
     val displayName: String,
     val description: String
@@ -49,6 +55,7 @@ enum class DvrQualityPolicy(
     BALANCED("均衡省流量", "优先选择 ≤ 3.2 Mbps 流畅清晰档")
 }
 
+@Serializable
 enum class DvrReconnectPolicy(
     val displayName: String,
     val maxRetriesPerSource: Int,
@@ -59,6 +66,7 @@ enum class DvrReconnectPolicy(
     OFF("仅单次尝试", 1, 0)
 }
 
+@Serializable
 enum class DvrRecordingFilter(val label: String) {
     ALL("全部"),
     COMPLETED("已完成"),
@@ -66,6 +74,7 @@ enum class DvrRecordingFilter(val label: String) {
     PARTIAL("已保留")
 }
 
+@Serializable
 data class DvrSettings(
     val format: DvrRecordFormat = DvrRecordFormat.TS,
     val keepOriginalAfterRemux: Boolean = false,
@@ -75,6 +84,7 @@ data class DvrSettings(
     val minFreeSpaceMb: Int = 100
 )
 
+@Serializable
 enum class RecordingStatus {
     RECORDING,
     RECONNECTING,
@@ -83,6 +93,7 @@ enum class RecordingStatus {
     FAILED
 }
 
+@Serializable
 data class RecordingItem(
     val id: String,
     val channelId: String,
@@ -139,6 +150,7 @@ data class RecordingItem(
     }
 }
 
+@Serializable
 data class ActiveRecordingSnapshot(
     val id: String,
     val channelId: String,
@@ -154,6 +166,7 @@ data class ActiveRecordingSnapshot(
     val formatLabel: String = "TS"
 )
 
+@Serializable
 data class Mp4RemuxResult(
     val ok: Boolean,
     val outputPathOrUri: String = "",

@@ -2,12 +2,23 @@ package com.example.data
 
 import android.annotation.SuppressLint
 import android.content.Context
+import com.example.data.local.AppConfigProtoStore
+import com.example.data.local.ChannelEntity
+import com.example.data.local.JsonCodec
+import com.example.data.local.TiviDatabase
+import com.example.data.local.UserScriptEntity
 import com.example.model.*
-import com.google.gson.*
-import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.*
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.*
 import org.xmlpull.v1.*
 import java.io.*
@@ -29,7 +40,8 @@ import javax.net.ssl.*
 class Repository private constructor(private val appContext: Context) {
 
     private val mutex = Mutex()
-    private val gson: Gson = GsonBuilder().setPrettyPrinting().create()
+    private val database: TiviDatabase = TiviDatabase.getInstance(appContext)
+    private val configStore: AppConfigProtoStore = AppConfigProtoStore.getInstance(appContext)
     private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var probeJob: Job? = null
     private val syncInFlight = AtomicBoolean(false)
@@ -65,7 +77,12 @@ class Repository private constructor(private val appContext: Context) {
         if (!initialized) {
             withContext(Dispatchers.IO) {
                 runCatching { loadOrSeedInternalLocked() }.onFailure {
-                    runCatching { channelsFile.delete(); scriptsFile.delete(); configFile.delete() }
+                    runCatching {
+                        channelsFile.delete(); scriptsFile.delete(); configFile.delete()
+                        database.channelDao().clearAll()
+                        database.userScriptDao().clearAll()
+                        configStore.clear()
+                    }
                     channelsCache.clear(); scriptsCache.clear(); configCache = defaultAppConfig()
                     loadOrSeedInternalLocked()
                 }
@@ -708,7 +725,14 @@ class Repository private constructor(private val appContext: Context) {
     suspend fun resetToDefaults() {
         probeJob?.cancel(); epgProgramsMap.clear()
         mutex.withLock {
-            withContext(Dispatchers.IO) { channelsFile.delete(); scriptsFile.delete(); configFile.delete(); channelsCache.clear(); scriptsCache.clear(); loadOrSeedInternalLocked() }
+            withContext(Dispatchers.IO) {
+                channelsFile.delete(); scriptsFile.delete(); configFile.delete()
+                database.channelDao().clearAll()
+                database.userScriptDao().clearAll()
+                configStore.clear()
+                channelsCache.clear(); scriptsCache.clear()
+                loadOrSeedInternalLocked()
+            }
             initialized = true
         }
     }
@@ -761,20 +785,34 @@ class Repository private constructor(private val appContext: Context) {
     }
 
     @Suppress("UNCHECKED_CAST", "USELESS_CAST")
-    private fun loadOrSeedInternalLocked() {
+    private suspend fun loadOrSeedInternalLocked() {
         val defaultScripts = loadDefaultScriptsFromAssets()
         val defaultWeb = loadDefaultWebChannelsFromAssets()
         val defaultExtraWeb = loadDefaultExtraWebChannelsFromAssets()
         val defaultIptv = loadDefaultIptvChannelsFromAssets(defaultWeb + defaultExtraWeb)
 
+        // 1) Scripts: migrate legacy scripts.json if present, otherwise read from Room
         var scriptsDirty = false
-        val loadedScripts = readJsonList<UserScript>(scriptsFile, SCRIPT_LIST_TYPE) { raw ->
-            val rawId = raw.id as String?; val rawName = raw.name as String?; val rawPat = raw.matchPattern as String?; val rawCode = raw.jsCode as String?
-            if (rawId == null || rawName == null || rawPat == null || rawCode == null) scriptsDirty = true
-            UserScript(rawId?.trim()?.ifBlank { null } ?: "script_${UUID.randomUUID().toString().take(8)}", rawName?.trim()?.ifBlank { null } ?: "未命名脚本", rawPat?.trim()?.ifBlank { null } ?: "*", rawCode.orEmpty(), raw.enabled)
+        val legacyScriptsExist = scriptsFile.exists()
+        val roomScripts = if (!legacyScriptsExist) database.userScriptDao().getAll().map { it.toModel() } else emptyList()
+        val loadedScripts: List<UserScript>? = when {
+            legacyScriptsExist -> {
+                scriptsDirty = true
+                readJsonList(scriptsFile, ListSerializer(UserScript.serializer())) { raw ->
+                    UserScript(
+                        id = raw.id.trim().ifBlank { "script_${UUID.randomUUID().toString().take(8)}" },
+                        name = raw.name.trim().ifBlank { "未命名脚本" },
+                        matchPattern = raw.matchPattern.trim().ifBlank { "*" },
+                        jsCode = raw.jsCode,
+                        enabled = raw.enabled
+                    )
+                }
+            }
+            roomScripts.isNotEmpty() -> roomScripts
+            else -> null
         }
         scriptsCache.clear()
-        if (loadedScripts != null && scriptsFile.exists()) {
+        if (loadedScripts != null) {
             scriptsCache.addAll(loadedScripts)
             val indexById = HashMap<String, Int>()
             scriptsCache.forEachIndexed { idx, s -> indexById[s.id] = idx }
@@ -792,50 +830,85 @@ class Repository private constructor(private val appContext: Context) {
                     }
                 }
             }
-        } else { scriptsCache.addAll(defaultScripts); scriptsDirty = true }
+        } else {
+            scriptsCache.addAll(defaultScripts)
+            scriptsDirty = true
+        }
         if (scriptsDirty) persistScriptsLocked()
+        if (legacyScriptsExist) runCatching { scriptsFile.delete() }
         emitScriptsLocked()
 
-        val loadedCfg = readJsonObject(configFile, AppConfig::class.java)
-        val rawCfgSubsNullable = if (loadedCfg != null) loadedCfg.subscriptions as List<String?>? else null
-        val hadDeprecatedSubs = rawCfgSubsNullable.orEmpty().any { (it as String?)?.let(::isDeprecatedSubscription) == true }
+        // 2) Config: migrate legacy config.json if present, otherwise read from Proto DataStore
+        val legacyConfigExist = configFile.exists()
+        val protoConfig = if (!legacyConfigExist) configStore.readRaw() else null
+        val loadedCfg: AppConfig? = when {
+            legacyConfigExist -> readJsonObject(configFile, AppConfig.serializer())
+            protoConfig?.hasStoredConfig == true -> protoConfig.toModel()
+            else -> null
+        }
+        val rawCfgSubs = loadedCfg?.subscriptions.orEmpty()
+        val hadDeprecatedSubs = rawCfgSubs.any(::isDeprecatedSubscription)
 
         // Load config BEFORE merging missing built-in channels so tombstones prevent deleted built-in items from coming back.
-        var configDirty = false
-        configCache = if (loadedCfg != null && configFile.exists()) {
-            val rawLastId = loadedCfg.lastChannelId as String?; val rawFavs = loadedCfg.favoriteChannelIds as List<String?>?; val rawEpg = loadedCfg.epgUrls as List<String?>?
-            val rawDismissedCh = loadedCfg.dismissedChannelKeys as List<String?>?
-            val rawDismissedSrc = loadedCfg.dismissedSourceUrls as List<String?>?
-            val nonBlank = rawCfgSubsNullable.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { u -> u.isNotBlank() } }
+        var configDirty = legacyConfigExist
+        configCache = if (loadedCfg != null) {
+            val nonBlank = rawCfgSubs.map { it.trim() }.filter { it.isNotBlank() }
             val cleaned = nonBlank.filterNot(::isDeprecatedSubscription)
             val merged = LinkedHashSet(cleaned).apply { addAll(DEFAULT_SUBSCRIPTIONS) }
-            val cleanedFavs = rawFavs.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { id -> id.isNotBlank() } }.distinct()
-            val cleanedEpg = rawEpg.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { u -> u.isNotBlank() } }.distinct()
-            val cleanedDismissedCh = rawDismissedCh.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { k -> k.isNotBlank() } }.distinct()
-            val cleanedDismissedSrc = rawDismissedSrc.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { u -> u.isNotBlank() } }.distinct()
+            val cleanedFavs = loadedCfg.favoriteChannelIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            val cleanedEpg = loadedCfg.epgUrls.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            val cleanedDismissedCh = loadedCfg.dismissedChannelKeys.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            val cleanedDismissedSrc = loadedCfg.dismissedSourceUrls.map { it.trim() }.filter { it.isNotBlank() }.distinct()
             val finalEpg = cleanedEpg.ifEmpty { AppConfig.DEFAULT_EPG_URLS.toList() }
             val syncTs = loadedCfg.lastSyncTimestampMs.coerceAtLeast(0L)
-            if (rawCfgSubsNullable == null || rawLastId == null || rawFavs == null || rawEpg == null || rawDismissedCh == null || rawDismissedSrc == null || cleaned.size != nonBlank.size || merged.size != cleaned.size || cleaned.size != rawCfgSubsNullable.size || cleanedFavs.size != rawFavs.size || cleanedEpg.isEmpty() || cleanedEpg.size != rawEpg.size || syncTs != loadedCfg.lastSyncTimestampMs) configDirty = true
-            AppConfig(merged.toList(), loadedCfg.autoRefreshMinutes, rawLastId.orEmpty().trim(), cleanedFavs, syncTs, finalEpg, cleanedDismissedCh, cleanedDismissedSrc)
-        } else { configDirty = true; defaultAppConfig() }
+            if (cleaned.size != nonBlank.size || merged.size != cleaned.size || cleanedFavs.size != loadedCfg.favoriteChannelIds.size || cleanedEpg.isEmpty() || syncTs != loadedCfg.lastSyncTimestampMs) {
+                configDirty = true
+            }
+            AppConfig(
+                subscriptions = merged.toList(),
+                autoRefreshMinutes = loadedCfg.autoRefreshMinutes,
+                lastChannelId = loadedCfg.lastChannelId.trim(),
+                favoriteChannelIds = cleanedFavs,
+                lastSyncTimestampMs = syncTs,
+                epgUrls = finalEpg,
+                dismissedChannelKeys = cleanedDismissedCh,
+                dismissedSourceUrls = cleanedDismissedSrc
+            )
+        } else {
+            configDirty = true
+            defaultAppConfig()
+        }
 
+        // 3) Channels: migrate legacy channels.json if present, otherwise read from Room
         var channelsDirty = false
-        val loadedChannels = readJsonList<Channel>(channelsFile, CHANNEL_LIST_TYPE) { raw ->
-            val rawType = raw.sourceType as SourceType?; val rawId = raw.id as String?; val rawName = raw.name as String?
-            val rawGroup = raw.group as String?; val rawLogo = raw.logo as String?; val rawSources = raw.sources as List<StreamSource?>?; val rawTvgId = raw.tvgId as String?
-            if (rawType == null || rawId == null || rawName == null || rawGroup == null || rawLogo == null || rawSources == null || rawTvgId == null) channelsDirty = true
-            val sourceType = rawType ?: SourceType.SUBSCRIPTION; val name = rawName?.trim()?.ifBlank { null } ?: "未命名频道"
-            val cleanSources = deduplicateSourcesByUrl(rawSources.orEmpty().mapIndexedNotNull { i, s ->
-                if (s == null) { channelsDirty = true; return@mapIndexedNotNull null }
-                val sUrl = s.url as String?; val sEngine = s.engine as EngineType?; val sUa = s.userAgent as String?; val sRef = s.referer as String?; val sLabel = s.label as String?
-                if (sUrl == null || sEngine == null || sUa == null || sRef == null || sLabel == null) channelsDirty = true
-                val url = cleanStreamUrl(sUrl.orEmpty()); if (url.isBlank()) return@mapIndexedNotNull null
-                StreamSource(url, sEngine ?: EngineType.AUTO, sUa.orEmpty().trim(), sRef.orEmpty().trim(), sLabel?.trim()?.ifBlank { null } ?: "线路${i + 1}")
-            })
-            Channel(rawId?.trim()?.ifBlank { null } ?: deterministicChannelId(sourceType, name), name, rawGroup?.trim()?.ifBlank { null } ?: DEFAULT_STREAM_GROUP, rawLogo.orEmpty().trim(), cleanSources, sourceType, rawTvgId.orEmpty().trim())
+        val legacyChannelsExist = channelsFile.exists()
+        val roomChannels = if (!legacyChannelsExist) database.channelDao().getAll().map { it.toModel() } else emptyList()
+        val loadedChannels: List<Channel>? = when {
+            legacyChannelsExist -> {
+                channelsDirty = true
+                readJsonList(channelsFile, ListSerializer(Channel.serializer())) { raw ->
+                    val name = raw.name.trim().ifBlank { "未命名频道" }
+                    val cleanSources = deduplicateSourcesByUrl(raw.sources.mapIndexedNotNull { i, s ->
+                        val url = cleanStreamUrl(s.url)
+                        if (url.isBlank()) null
+                        else StreamSource(url, s.engine, s.userAgent.trim(), s.referer.trim(), s.label.trim().ifBlank { "线路${i + 1}" })
+                    })
+                    Channel(
+                        id = raw.id.trim().ifBlank { deterministicChannelId(raw.sourceType, name) },
+                        name = name,
+                        group = raw.group.trim().ifBlank { DEFAULT_STREAM_GROUP },
+                        logo = raw.logo.trim(),
+                        sources = cleanSources,
+                        sourceType = raw.sourceType,
+                        tvgId = raw.tvgId.trim()
+                    )
+                }
+            }
+            roomChannels.isNotEmpty() -> roomChannels
+            else -> null
         }
         channelsCache.clear()
-        if (loadedChannels != null && channelsFile.exists()) {
+        if (loadedChannels != null) {
             val nonEmpty = loadedChannels.filter { it.sources.isNotEmpty() }
             val filtered = if (hadDeprecatedSubs) nonEmpty.filter { it.sourceType != SourceType.SUBSCRIPTION || it.group.trim() in BUILTIN_SUBSCRIPTION_GROUP_WHITELIST }.also { if (it.size != nonEmpty.size) channelsDirty = true } else nonEmpty
             channelsCache.addAll(filtered)
@@ -846,17 +919,27 @@ class Repository private constructor(private val appContext: Context) {
             if (pruneDeadNewsKidsSourcesLocked()) channelsDirty = true
             if (mergeDuplicateNewsChannelsLocked()) channelsDirty = true
             if (enforceSingleOfficialYouTubeForBuiltinsLocked(defaultWeb, defaultExtraWeb)) channelsDirty = true
-        } else { channelsCache.addAll(buildDefaultChannelsFromAssets(defaultWeb, defaultExtraWeb, defaultIptv)); channelsDirty = true }
+        } else {
+            channelsCache.addAll(buildDefaultChannelsFromAssets(defaultWeb, defaultExtraWeb, defaultIptv))
+            channelsDirty = true
+        }
         val sorted = sortChannelsByGroupPriority(channelsCache)
-        if (sorted.map { it.id } != channelsCache.map { it.id }) { channelsCache.clear(); channelsCache.addAll(sorted); channelsDirty = true }
+        if (sorted.map { it.id } != channelsCache.map { it.id }) {
+            channelsCache.clear()
+            channelsCache.addAll(sorted)
+            channelsDirty = true
+        }
         if (channelsDirty) persistChannelsLocked()
+        if (legacyChannelsExist) runCatching { channelsFile.delete() }
 
-        if (loadedCfg == null || !configFile.exists()) {
+        if (loadedCfg == null) {
             configCache = defaultAppConfig(channelsCache.firstOrNull()?.id.orEmpty())
             configDirty = true
         }
         if (configDirty) persistConfigLocked()
-        emitChannelsLocked(); emitConfigLocked()
+        if (legacyConfigExist) runCatching { configFile.delete() }
+        emitChannelsLocked()
+        emitConfigLocked()
     }
 
     private fun channelDismissalKeys(ch: Channel): Set<String> {
@@ -1192,7 +1275,7 @@ class Repository private constructor(private val appContext: Context) {
     private fun loadDefaultScriptsFromAssets(): List<UserScript> = runCatching {
         val text = appContext.assets.open(DEFAULT_SCRIPTS_ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }
         if (text.isBlank()) return@runCatching emptyList()
-        gson.fromJson<List<DefaultScriptDto>>(text, SCRIPT_DTO_LIST_TYPE).orEmpty().mapIndexedNotNull { i, d ->
+        JsonCodec.json.decodeFromString(ListSerializer(DefaultScriptDto.serializer()), text).mapIndexedNotNull { i, d ->
             val code = d.jsCode?.takeIf { it.isNotBlank() } ?: return@mapIndexedNotNull null
             val p = d.matchPattern?.trim()?.takeIf { it.isNotBlank() } ?: return@mapIndexedNotNull null
             UserScript(d.id?.trim()?.ifBlank { null } ?: "builtin_script_${i + 1}", d.name?.trim()?.ifBlank { null } ?: "内置脚本 ${i + 1}", p, code, d.enabled ?: true)
@@ -1262,18 +1345,35 @@ class Repository private constructor(private val appContext: Context) {
     private fun emitChannelsLocked() { _channels.value = snapshotChannelsLocked() }
     private fun emitScriptsLocked() { _scripts.value = scriptsCache.map { it.copy() } }
     private fun emitConfigLocked() { _config.value = snapshotConfigLocked() }
-    private fun persistChannelsLocked() = writeAtomicJson(channelsFile, gson.toJson(channelsCache))
-    private fun persistScriptsLocked() = writeAtomicJson(scriptsFile, gson.toJson(scriptsCache))
-    private fun persistConfigLocked() = writeAtomicJson(configFile, gson.toJson(configCache))
-    private fun writeAtomicJson(target: File, json: String) {
-        val tmp = File(target.parentFile, "${target.name}.tmp").apply { writeText(json, Charsets.UTF_8) }
-        if (target.exists()) target.delete()
-        if (!tmp.renameTo(target)) { target.writeText(json, Charsets.UTF_8); tmp.delete() }
+    private suspend fun persistChannelsLocked() {
+        database.channelDao().replaceAll(channelsCache.mapIndexed { idx, ch -> ChannelEntity.fromModel(ch, idx) })
     }
-    private inline fun <T : Any> readJsonList(file: File, type: java.lang.reflect.Type, sanitize: (T) -> T): List<T>? =
-        if (!file.exists()) null else runCatching { file.readText(Charsets.UTF_8).takeIf { it.isNotBlank() }?.let { gson.fromJson<List<T?>>(it, type)?.mapNotNull { item -> item?.let(sanitize) } } }.getOrNull()
-    private fun <T> readJsonObject(file: File, clazz: Class<T>): T? =
-        if (!file.exists()) null else runCatching { file.readText(Charsets.UTF_8).takeIf { it.isNotBlank() }?.let { gson.fromJson(it, clazz) } }.getOrNull()
+    private suspend fun persistScriptsLocked() {
+        database.userScriptDao().replaceAll(scriptsCache.mapIndexed { idx, s -> UserScriptEntity.fromModel(s, idx) })
+    }
+    private suspend fun persistConfigLocked() {
+        configStore.write(configCache)
+    }
+    private inline fun <T : Any> readJsonList(
+        file: File,
+        serializer: kotlinx.serialization.KSerializer<List<T>>,
+        sanitize: (T) -> T
+    ): List<T>? =
+        if (!file.exists()) null else runCatching {
+            file.readText(Charsets.UTF_8).takeIf { it.isNotBlank() }?.let {
+                JsonCodec.json.decodeFromString(serializer, it).map(sanitize)
+            }
+        }.getOrNull()
+    private fun <T> readJsonObject(
+        file: File,
+        serializer: kotlinx.serialization.KSerializer<T>
+    ): T? =
+        if (!file.exists()) null else runCatching {
+            file.readText(Charsets.UTF_8).takeIf { it.isNotBlank() }?.let {
+                JsonCodec.json.decodeFromString(serializer, it)
+            }
+        }.getOrNull()
+    @Serializable
     private data class DefaultScriptDto(val id: String? = null, val name: String? = null, val matchPattern: String? = null, val jsCode: String? = null, val enabled: Boolean? = null)
 
     companion object {
@@ -1501,9 +1601,6 @@ class Repository private constructor(private val appContext: Context) {
         private val STREAM_PORT_REGEX = Regex(""":(1935|4022|5140|8000|8080|8081|8088|8090|8888|9000|9999)(/|\?|$)""")
         private val CHANNEL_KEY_STRIP_REGEX = Regex("""[\s\-_—–]+""")
         private val XMLTV_TZ_REGEX = Regex("""([+-])(\d{2}):?(\d{2})""")
-        private val CHANNEL_LIST_TYPE = TypeToken.getParameterized(List::class.java, Channel::class.java).type
-        private val SCRIPT_LIST_TYPE = TypeToken.getParameterized(List::class.java, UserScript::class.java).type
-        private val SCRIPT_DTO_LIST_TYPE = TypeToken.getParameterized(List::class.java, DefaultScriptDto::class.java).type
 
         @Volatile private var instance: Repository? = null
         fun getInstance(context: Context): Repository = instance ?: synchronized(this) { instance ?: Repository(context.applicationContext).also { instance = it } }
@@ -1773,9 +1870,9 @@ class Repository private constructor(private val appContext: Context) {
                     line.startsWith("#EXTHTTP:", true) -> {
                         val jsonStr = line.substringAfter(":", "").trim()
                         runCatching {
-                            val obj = JsonParser.parseString(jsonStr).asJsonObject
-                            obj.entrySet().forEach { (k, v) ->
-                                val valStr = v.asString.trim()
+                            val obj = JsonCodec.json.parseToJsonElement(jsonStr).jsonObject
+                            obj.entries.forEach { (k, v) ->
+                                val valStr = (v as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                                 if (valStr.isNotBlank()) {
                                     if (k.equals("User-Agent", true)) pUa = valStr
                                     else if (k.equals("Referer", true) || k.equals("Referrer", true)) pRef = valStr
@@ -1846,7 +1943,7 @@ class Repository private constructor(private val appContext: Context) {
         }
 
         private fun parseJsonPlaylist(jsonText: String, fallbackGroup: String): List<Channel> = runCatching {
-            val root = JsonParser.parseString(jsonText)
+            val root = JsonCodec.json.parseToJsonElement(jsonText)
             val aggregated = LinkedHashMap<String, Channel>()
             fun pushChannel(name: String, group: String, urls: List<String>, logo: String = "", ua: String = "", ref: String = "") {
                 val cleanName = name.trim(); if (cleanName.isBlank()) return
@@ -1870,49 +1967,52 @@ class Repository private constructor(private val appContext: Context) {
                     aggregated[key] = Channel(deterministicChannelId(SourceType.CUSTOM, key), cleanName, resolvedGroup, logo, srcList, SourceType.CUSTOM)
                 }
             }
+            fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull?.trim()
             fun readObj(obj: JsonObject, defaultGroup: String) {
                 val name = listOf("name", "title", "channel").firstNotNullOfOrNull { k ->
-                    obj.get(k)?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotBlank() }
+                    obj.str(k)?.takeIf { it.isNotBlank() }
                 } ?: return
                 val group = listOf("group", "groupTitle", "group-title", "category").firstNotNullOfOrNull { k ->
-                    obj.get(k)?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotBlank() }
+                    obj.str(k)?.takeIf { it.isNotBlank() }
                 } ?: defaultGroup
                 val logo = listOf("logo", "tvgLogo", "tvg-logo").firstNotNullOfOrNull { k ->
-                    obj.get(k)?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+                    obj.str(k)
                 }.orEmpty()
-                val ua = obj.get("userAgent")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
-                val ref = obj.get("referer")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                val ua = obj.str("userAgent").orEmpty()
+                val ref = obj.str("referer").orEmpty()
                 val urls = mutableListOf<String>()
-                obj.get("url")?.takeIf { it.isJsonPrimitive }?.asString?.let { urls.add(it) }
-                obj.get("urls")?.takeIf { it.isJsonArray }?.asJsonArray?.forEach { el ->
-                    if (el.isJsonPrimitive) urls.add(el.asString)
+                obj.str("url")?.let { urls.add(it) }
+                (obj["urls"] as? JsonArray)?.forEach { el ->
+                    (el as? JsonPrimitive)?.contentOrNull?.let { urls.add(it) }
                 }
-                obj.get("sources")?.takeIf { it.isJsonArray }?.asJsonArray?.forEach { el ->
-                    if (el.isJsonPrimitive) urls.add(el.asString)
-                    else if (el.isJsonObject) el.asJsonObject.get("url")?.takeIf { it.isJsonPrimitive }?.asString?.let { urls.add(it) }
+                (obj["sources"] as? JsonArray)?.forEach { el ->
+                    when (el) {
+                        is JsonPrimitive -> el.contentOrNull?.let { urls.add(it) }
+                        is JsonObject -> el.str("url")?.let { urls.add(it) }
+                        else -> Unit
+                    }
                 }
                 pushChannel(name, group, urls, logo, ua, ref)
             }
             fun walkArray(arr: JsonArray, group: String) {
                 arr.forEach { el ->
-                    if (!el.isJsonObject) return@forEach
-                    val obj = el.asJsonObject
-                    val nested = obj.get("channels")?.takeIf { it.isJsonArray }?.asJsonArray
+                    val obj = el as? JsonObject ?: return@forEach
+                    val nested = obj["channels"] as? JsonArray
                     if (nested != null) {
-                        val g = obj.get("group")?.takeIf { it.isJsonPrimitive }?.asString ?: obj.get("name")?.takeIf { it.isJsonPrimitive }?.asString ?: group
+                        val g = obj.str("group") ?: obj.str("name") ?: group
                         walkArray(nested, g)
                     } else readObj(obj, group)
                 }
             }
-            when {
-                root.isJsonArray -> walkArray(root.asJsonArray, fallbackGroup)
-                root.isJsonObject -> {
-                    val obj = root.asJsonObject
-                    val arr = obj.get("channels")?.takeIf { it.isJsonArray }?.asJsonArray
-                        ?: obj.get("groups")?.takeIf { it.isJsonArray }?.asJsonArray
-                        ?: obj.get("lives")?.takeIf { it.isJsonArray }?.asJsonArray
-                    if (arr != null) walkArray(arr, fallbackGroup) else readObj(obj, fallbackGroup)
+            when (root) {
+                is JsonArray -> walkArray(root, fallbackGroup)
+                is JsonObject -> {
+                    val arr = (root["channels"] as? JsonArray)
+                        ?: (root["groups"] as? JsonArray)
+                        ?: (root["lives"] as? JsonArray)
+                    if (arr != null) walkArray(arr, fallbackGroup) else readObj(root, fallbackGroup)
                 }
+                else -> Unit
             }
             aggregated.values.toList()
         }.getOrDefault(emptyList())
