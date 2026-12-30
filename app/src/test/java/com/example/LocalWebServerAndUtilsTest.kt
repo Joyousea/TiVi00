@@ -13,9 +13,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -24,8 +21,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
@@ -550,77 +545,6 @@ class LocalWebServerAndUtilsTest {
                 events
             )
         } finally {
-            client.connectionPool.evictAll()
-            server.stop()
-        }
-    }
-
-    @Test
-    fun `ktor cio websocket endpoint pushes initial status, answers ping, and executes remote commands`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val repo = Repository.getInstance(context)
-        val events = mutableListOf<String>()
-
-        val server = LocalWebServer.startAvailable(
-            context = context,
-            repository = repo,
-            remoteListener = object : LocalWebServer.RemoteControlListener {
-                override fun onRemoteUp() { events.add("UP") }
-                override fun onRemoteDown() = Unit
-                override fun onRemoteNextSource() = Unit
-                override fun onRemoteToggleRawMode() = Unit
-                override fun onRemoteReload() = Unit
-                override fun onRemotePlayChannel(channelId: String) = Unit
-                override fun getStatusSnapshot() = LocalWebServer.PlayerStatusSnapshot(
-                    channelName = "Ktor WS 测试频道",
-                    channelNumber = 7,
-                    volumePercent = 88
-                )
-            },
-            preferredPort = 18160
-        )
-
-        val client = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
-
-        val received = CopyOnWriteArrayList<String>()
-        val statusLatch = CountDownLatch(1)
-        val pongLatch = CountDownLatch(1)
-        val ackLatch = CountDownLatch(1)
-
-        try {
-            val wsUrl = "ws://127.0.0.1:${server.boundPort}/ws"
-            val ws = client.newWebSocket(
-                Request.Builder().url(wsUrl).build(),
-                object : WebSocketListener() {
-                    override fun onMessage(webSocket: WebSocket, text: String) {
-                        received.add(text)
-                        if (text.contains("\"type\":\"status\"")) statusLatch.countDown()
-                        if (text.contains("\"type\":\"pong\"")) pongLatch.countDown()
-                        if (text.contains("\"type\":\"ack\"")) ackLatch.countDown()
-                    }
-                }
-            )
-
-            assertTrue("Expected initial WS status push", statusLatch.await(5, TimeUnit.SECONDS))
-            assertTrue(received.any { it.contains("Ktor WS 测试频道") && it.contains("ktor-cio/3.6.3") })
-
-            ws.send("""{"type":"ping","ts":12345}""")
-            assertTrue("Expected WS pong response", pongLatch.await(5, TimeUnit.SECONDS))
-            assertTrue(received.any { it.contains("\"clientTs\":12345") })
-
-            ws.send("""{"type":"command","command":"UP"}""")
-            assertTrue("Expected WS command ack", ackLatch.await(5, TimeUnit.SECONDS))
-            assertTrue(received.any { it.contains("\"command\":\"UP\"") && it.contains("\"ok\":true") })
-
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(listOf("UP"), events)
-
-            ws.close(1000, "test done")
-        } finally {
-            client.dispatcher.executorService.shutdown()
             client.connectionPool.evictAll()
             server.stop()
         }

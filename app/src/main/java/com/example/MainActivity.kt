@@ -244,7 +244,6 @@ class MainActivity : ComponentActivity() {
             if (!isCurrentlyInPip() && _uiState.value.overlay == OverlayMode.None) {
                 showHudTemporarily()
             }
-            localWebServer?.broadcastStatus()
         }
 
         override fun onLoadingChanged(isLoading: Boolean) {
@@ -1141,14 +1140,12 @@ class MainActivity : ComponentActivity() {
                     streamRecorder.recordings.collect { list ->
                         latestRecordingsList = list
                         _uiState.update { it.copy(recordings = list) }
-                        localWebServer?.broadcastEvent("recordings_updated")
                     }
                 }
                 launch {
                     streamRecorder.activeSnapshot.collect { snap ->
                         lastActiveRecSnapshot = snap
                         _uiState.update { it.copy(activeRecording = snap) }
-                        localWebServer?.broadcastStatus()
                     }
                 }
                 launch {
