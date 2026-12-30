@@ -2,35 +2,19 @@
 <resources>
     <!-- Apple iOS / macOS 27.3.1 Liquid Glass Palette -->
     <color name="tivi_bg_dark">#FF050B18</color>
-    <color name="tivi_surface_dark">#FF0A1324</color>
-    <color name="tivi_surface_elevated">#FF15233A</color>
-    <color name="tivi_accent_cyan">#FF0A84FF</color>
-    <color name="tivi_accent_glow">#FFFFFFFF</color>
     <color name="tivi_accent_blue">#FF0A84FF</color>
     <color name="tivi_accent_blue_soft">#FF64D2FF</color>
     <color name="tivi_accent_amber">#FFFFD60A</color>
     <color name="tivi_accent_emerald">#FF30D158</color>
     <color name="tivi_accent_rose">#FFFF453A</color>
-    <color name="tivi_accent_live">#FFFF453A</color>
     <color name="tivi_text_primary">#FFFFFFFF</color>
     <color name="tivi_text_secondary">#C7EBF2FF</color>
     <color name="tivi_text_muted">#8CE1EAFA</color>
     <color name="tivi_text_on_focus">#FF070C16</color>
     <color name="tivi_text_secondary_on_focus">#CC172130</color>
     <color name="tivi_divider">#24FFFFFF</color>
-    <color name="tivi_border_subtle">#3DFFFFFF</color>
-    <color name="apple_scrim">#94020712</color>
     <color name="apple_liquid_scrim">#7A030916</color>
-    <color name="apple_glass_fill">#D40C1628</color>
-    <color name="apple_control_fill">#26FFFFFF</color>
-    <color name="apple_liquid_surface_hi">#C8263652</color>
-    <color name="apple_liquid_surface_mid">#CC0E1729</color>
-    <color name="apple_liquid_surface_lo">#DC060C18</color>
-    <color name="apple_liquid_border">#59FFFFFF</color>
-    <color name="apple_liquid_border_soft">#36FFFFFF</color>
-    <color name="apple_liquid_caustic">#1E64B5FF</color>
     <color name="apple_danger_text">#FFFFDCD9</color>
     <color name="apple_spinner_tint">#D9FFFFFF</color>
-    <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
 </resources>

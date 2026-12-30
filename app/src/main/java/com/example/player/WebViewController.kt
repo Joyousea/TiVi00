@@ -22,6 +22,11 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import androidx.webkit.WebViewRenderProcess
+import androidx.webkit.WebViewRenderProcessClient
 import com.example.data.Repository
 import com.example.model.StreamSource
 import com.example.model.UserScript
@@ -97,6 +102,8 @@ class WebViewController(
     @Volatile private var isEmbeddedHtmlMode: Boolean = false
     @Volatile private var systemDefaultUa: String = ""
     @Volatile private var isDestroyed: Boolean = false
+    @Volatile var isRenderProcessDead: Boolean = false
+        private set
 
     private val sniffEmittedForSession = AtomicBoolean(false)
     private val reportedSniffUrls: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
@@ -132,7 +139,6 @@ class WebViewController(
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             useWideViewPort = true
@@ -144,6 +150,33 @@ class WebViewController(
             allowFileAccess = false
             allowContentAccess = false
             userAgentString = activeUserAgent
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                WebSettingsCompat.setAlgorithmicDarkeningAllowed(this, false)
+            }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
+                WebSettingsCompat.setSafeBrowsingEnabled(this, true)
+            }
+        }
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_CLIENT_BASIC_USAGE)) {
+                WebViewCompat.setWebViewRenderProcessClient(
+                    webView,
+                    object : WebViewRenderProcessClient() {
+                        override fun onRenderProcessUnresponsive(view: WebView, renderer: WebViewRenderProcess?) {
+                            if (isDestroyed) return
+                            // Gracefully terminate hung renderer so we fail over instead of triggering ANR
+                            val terminated = runCatching { renderer?.terminate() ?: false }.getOrDefault(false)
+                            if (terminated) {
+                                isRenderProcessDead = true
+                                cancelPageTimeout()
+                                callbacks.onStreamError(activeSessionId, "网页渲染器无响应，正在切线")
+                            }
+                        }
+
+                        override fun onRenderProcessResponsive(view: WebView, renderer: WebViewRenderProcess?) = Unit
+                    }
+                )
+            }
         }
         runCatching { webView.addJavascriptInterface(TiviJsBridge(), JS_BRIDGE_NAME) }
         webView.webChromeClient = object : WebChromeClient() {
@@ -299,6 +332,7 @@ class WebViewController(
 
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 if (isDestroyed) return true
+                isRenderProcessDead = true
                 cancelPageTimeout()
                 callbacks.onStreamError(activeSessionId, "网页渲染进程异常，正在切线")
                 return true
@@ -328,6 +362,10 @@ class WebViewController(
         preferredUaMode: UserAgentMode? = null
     ) {
         if (isDestroyed) return
+        if (isRenderProcessDead) {
+            callbacks.onStreamError(sessionId, "网页渲染进程已失效，请切线或重启")
+            return
+        }
         activeSessionId = sessionId
         val generation = loadGeneration.incrementAndGet()
         isBlankAndIdle = false
@@ -383,6 +421,10 @@ class WebViewController(
         preferredUaMode: UserAgentMode = UserAgentMode.MOBILE
     ) {
         if (isDestroyed) return
+        if (isRenderProcessDead) {
+            callbacks.onStreamError(sessionId, "网页渲染进程已失效，请切线或重启")
+            return
+        }
         activeSessionId = sessionId
         val generation = loadGeneration.incrementAndGet()
         isBlankAndIdle = false
@@ -521,18 +563,26 @@ class WebViewController(
         runCatching { webView.setLayerType(webRenderMode.layerType, null) }
     }
 
+    fun getWebViewVersionName(): String? = runCatching {
+        WebViewCompat.getCurrentWebViewPackage(webView.context)?.versionName
+    }.getOrNull()
+
     fun runWhenVisualFrameCommitted(onCommitted: () -> Unit) {
         runOnMainImmediate {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && webView.visibility == View.VISIBLE) {
+            if (webView.visibility == View.VISIBLE &&
+                !isRenderProcessDead &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.VISUAL_STATE_CALLBACK)
+            ) {
                 val fired = AtomicBoolean(false)
                 val complete = Runnable {
                     if (fired.compareAndSet(false, true)) onCommitted()
                 }
                 mainHandler.postDelayed(complete, VISUAL_STATE_FALLBACK_MS)
                 runCatching {
-                    webView.postVisualStateCallback(
+                    WebViewCompat.postVisualStateCallback(
+                        webView,
                         visualCallbackSeq.incrementAndGet(),
-                        object : WebView.VisualStateCallback() {
+                        object : WebViewCompat.VisualStateCallback {
                             override fun onComplete(requestId: Long) {
                                 mainHandler.removeCallbacks(complete)
                                 complete.run()
@@ -683,9 +733,8 @@ class WebViewController(
                 runCatching { webView.loadUrl(ABOUT_BLANK) }
                 isBlankAndIdle = true
             }
-            if (pauseEngine && !isWebEnginePaused) {
-                // Only pause THIS WebView; never call pauseTimers(), which freezes
-                // YouTubePlayerView's WebView JS timers process-wide!
+            if (pauseEngine && !isWebEnginePaused && !isRenderProcessDead) {
+                // Only pause THIS WebView; never call pauseTimers(), which freezes all WebView JS timers process-wide.
                 runCatching { webView.onPause() }
                 isWebEnginePaused = true
             }

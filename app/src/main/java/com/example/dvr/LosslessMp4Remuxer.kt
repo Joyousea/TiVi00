@@ -264,7 +264,9 @@ object LosslessMp4Remuxer {
                         if (readSize < 0) break
 
                         val flags = extractor.sampleFlags
-                        val isCodecConfig = (flags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0 && readSize == 0
+                        val isCodecConfig = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            (flags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0 &&
+                            readSize == 0
                         if (readSize > 0 && !isCodecConfig) {
                             val rawPts = extractor.sampleTime
                             val adjustedPts = if (dstTrack == muxerVideoTrack) {

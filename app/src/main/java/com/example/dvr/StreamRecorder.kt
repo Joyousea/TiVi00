@@ -4,10 +4,13 @@ import android.content.Context
 import com.example.model.Channel
 import com.example.model.EngineType
 import com.example.model.StreamSource
+import com.example.data.local.JsonCodec
+import com.example.data.local.RecordingDao
+import com.example.data.local.RecordingEntity
 import com.example.player.ExoPlayerController
 import com.example.player.YouTubeStreamResolver
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,10 +51,16 @@ class StreamRecorder(
     val storageManager: DvrStorageManager,
     private val httpClient: OkHttpClient,
     private val youtubeResolver: YouTubeStreamResolver = YouTubeStreamResolver(),
-    private val onEvent: (String) -> Unit = {}
+    private val recordingDao: RecordingDao? = null,
+    onEvent: (String) -> Unit = {}
 ) {
+    @Volatile
+    private var eventCallback: ((String) -> Unit)? = onEvent
+    private fun onEvent(message: String) {
+        eventCallback?.invoke(message)
+    }
+
     private val appContext = context.applicationContext ?: context
-    private val gson = Gson()
     private val metadataFile = File(appContext.filesDir, METADATA_FILE_NAME)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val fileLock = Any()
@@ -540,6 +549,7 @@ class StreamRecorder(
 
     fun release() {
         stopRequested = true
+        eventCallback = null
         tickerJob?.cancel()
         currentJob?.cancel()
         scope.cancel()
@@ -1102,12 +1112,21 @@ class StreamRecorder(
 
     private fun loadAndRecoverMetadata() {
         synchronized(fileLock) {
-            if (!metadataFile.exists()) return
-            val listType = object : TypeToken<List<RecordingItem>>() {}.type
-            val raw: List<RecordingItem> = runCatching {
-                gson.fromJson<List<RecordingItem>>(metadataFile.readText(Charsets.UTF_8), listType)
-            }.getOrNull().orEmpty()
-            var changed = false
+            val fromRoom = recordingDao?.let { dao ->
+                runCatching { runBlocking { dao.getAll().map { it.toModel() } } }.getOrNull()
+            }
+            val raw: List<RecordingItem> = when {
+                !fromRoom.isNullOrEmpty() -> fromRoom
+                metadataFile.exists() -> runCatching {
+                    JsonCodec.json.decodeFromString(
+                        ListSerializer(RecordingItem.serializer()),
+                        metadataFile.readText(Charsets.UTF_8)
+                    )
+                }.getOrNull().orEmpty()
+                else -> emptyList()
+            }
+            if (raw.isEmpty()) return
+            var changed = fromRoom.isNullOrEmpty() && metadataFile.exists()
             val recovered = raw.mapNotNull { item ->
                 if (item.status == RecordingStatus.RECORDING || item.status == RecordingStatus.RECONNECTING) {
                     changed = true
@@ -1157,8 +1176,18 @@ class StreamRecorder(
     }
 
     private fun saveMetadataLocked(items: List<RecordingItem>) {
+        val dao = recordingDao
+        if (dao != null) {
+            runCatching {
+                runBlocking {
+                    dao.replaceAll(items.map(RecordingEntity::fromModel))
+                }
+            }
+            if (metadataFile.exists()) runCatching { metadataFile.delete() }
+            return
+        }
         runCatching {
-            val json = gson.toJson(items)
+            val json = JsonCodec.json.encodeToString(ListSerializer(RecordingItem.serializer()), items)
             val tmp = File(metadataFile.parentFile, "${metadataFile.name}.tmp")
             tmp.writeText(json, Charsets.UTF_8)
             if (!tmp.renameTo(metadataFile)) {

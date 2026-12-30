@@ -64,7 +64,7 @@ object NetworkUtils {
     }
 
     private fun getIpv4FromConnectivityManager(context: Context): String? {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val cm = context.getSystemService(ConnectivityManager::class.java)
             ?: return null
         val activeNetwork = cm.activeNetwork ?: return null
         val caps = cm.getNetworkCapabilities(activeNetwork) ?: return null

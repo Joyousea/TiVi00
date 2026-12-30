@@ -1456,7 +1456,7 @@ class DualEngineAndMacroTest {
         val playlistsTitle = yt.deriveFallbackTitle("https://www.youtube.com/@bbc/playlists")
         assertTrue(videosTitle != playlistsTitle)
 
-        // 4) WebViewController must never invoke global pauseTimers()/resumeTimers() (freezes YouTubePlayerView)
+        // 4) WebViewController must never invoke global pauseTimers()/resumeTimers() and must guard dead render processes
         val wvFile = listOf(
             java.io.File("src/main/java/com/example/player/WebViewController.kt"),
             java.io.File("app/src/main/java/com/example/player/WebViewController.kt")
@@ -1465,7 +1465,33 @@ class DualEngineAndMacroTest {
             val code = wvFile.readText()
             assertFalse("WebViewController must not call webView.pauseTimers()", code.contains("webView.pauseTimers()"))
             assertFalse("WebViewController must not call webView.resumeTimers()", code.contains("webView.resumeTimers()"))
+            assertTrue("WebViewController must guard dead render process", code.contains("isRenderProcessDead"))
         }
+
+        // 5) Third redundant YouTube pipeline (android-youtube-player / YouTubeCorePlayerController) must be completely removed
+        val layoutFile = listOf(
+            java.io.File("src/main/res/layout/activity_main.xml"),
+            java.io.File("app/src/main/res/layout/activity_main.xml")
+        ).firstOrNull { it.exists() }
+        if (layoutFile != null) {
+            val xml = layoutFile.readText()
+            assertFalse("activity_main.xml must not inflate second WebView via YouTubePlayerView", xml.contains("YouTubePlayerView"))
+            assertFalse("activity_main.xml must not keep dead tvCurtainLogo view", xml.contains("tvCurtainLogo"))
+        }
+        val gradleFile = listOf(
+            java.io.File("build.gradle.kts"),
+            java.io.File("app/build.gradle.kts")
+        ).firstOrNull { it.exists() }
+        if (gradleFile != null) {
+            val gradle = gradleFile.readText()
+            assertFalse("build.gradle.kts must not depend on androidyoutubeplayer", gradle.contains("androidyoutubeplayer"))
+            assertTrue("build.gradle.kts must retain NewPipeExtractor", gradle.contains("NewPipeExtractor"))
+        }
+        val coreFile = listOf(
+            java.io.File("src/main/java/com/example/player/YouTubeCorePlayerController.kt"),
+            java.io.File("app/src/main/java/com/example/player/YouTubeCorePlayerController.kt")
+        ).firstOrNull { it.exists() }
+        assertTrue("YouTubeCorePlayerController.kt must be deleted", coreFile == null)
     }
 }
 

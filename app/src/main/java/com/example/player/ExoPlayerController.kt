@@ -18,7 +18,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.cronet.CronetDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -514,7 +516,13 @@ class ExoPlayerController(
         mimeType: String?,
         companionAudioUrl: String? = activeCompanionAudioUrl
     ) {
-        val dataSourceFactory = buildDataSourceFactory(activeUserAgent, activeReferer, activeOrigin, activeExtraHeaders)
+        val dataSourceFactory = buildDataSourceFactory(
+            resolvedUrl = resolvedUrl,
+            userAgent = activeUserAgent,
+            referer = activeReferer,
+            origin = activeOrigin,
+            extraHeaders = activeExtraHeaders
+        )
         val mediaItemBuilder = MediaItem.Builder().setUri(resolvedUrl)
         if (!mimeType.isNullOrBlank()) {
             mediaItemBuilder.setMimeType(mimeType)
@@ -662,11 +670,12 @@ class ExoPlayerController(
     }
 
     private fun buildDataSourceFactory(
+        resolvedUrl: String,
         userAgent: String,
         referer: String,
         origin: String,
         extraHeaders: Map<String, String> = emptyMap()
-    ): OkHttpDataSource.Factory {
+    ): DataSource.Factory {
         val headers = HashMap<String, String>()
         headers["Accept"] = DEFAULT_ACCEPT_HEADER
         extraHeaders.forEach { (k, v) -> if (v.isNotBlank()) headers[k] = v }
@@ -676,10 +685,34 @@ class ExoPlayerController(
         if (origin.isNotBlank()) {
             headers["Origin"] = origin
         }
+        val effectiveUa = userAgent.ifBlank { DEFAULT_BROWSER_UA }
+        val isQuicCandidate = resolvedUrl.startsWith("https://", ignoreCase = true) && (
+            resolvedUrl.contains("googlevideo.com", ignoreCase = true) ||
+                resolvedUrl.contains("youtube.com", ignoreCase = true) ||
+                resolvedUrl.contains("youtu.be", ignoreCase = true)
+            )
+        if (isQuicCandidate) {
+            val cronetEngine = CronetEngineProvider.getOrNull(appContext)
+            if (cronetEngine != null) {
+                return CronetDataSource.Factory(cronetEngine, CronetEngineProvider.executor)
+                    .setUserAgent(effectiveUa)
+                    .setDefaultRequestProperties(headers)
+                    .setConnectionTimeoutMs(5_000)
+                    .setReadTimeoutMs(10_000)
+                    .setResetTimeoutOnRedirects(true)
+                    .setFallbackFactory(
+                        OkHttpDataSource.Factory(okHttpClient)
+                            .setUserAgent(effectiveUa)
+                            .setDefaultRequestProperties(headers)
+                    )
+            }
+        }
         return OkHttpDataSource.Factory(okHttpClient)
-            .setUserAgent(userAgent.ifBlank { DEFAULT_BROWSER_UA })
+            .setUserAgent(effectiveUa)
             .setDefaultRequestProperties(headers)
     }
+
+    fun getNetworkTransportLabel(): String = CronetEngineProvider.transportLabel()
 
     fun setVolume(volume: Float) {
         if (isReleased) return

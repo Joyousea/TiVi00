@@ -5,15 +5,15 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import com.example.data.Repository
+import com.example.data.local.JsonCodec
 import com.example.model.Channel
 import com.example.model.EngineType
 import com.example.model.SourceType
 import com.example.model.StreamSource
 import com.example.model.UserScript
 import com.example.player.YouTubeStreamResolver
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
 import fi.iki.elonen.NanoHTTPD
+import kotlinx.serialization.Serializable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
@@ -126,7 +126,7 @@ class LocalWebServer(
 
     private val appContext = context.applicationContext ?: context
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val gson: Gson = GsonBuilder().create()
+    private val jsonCodec = JsonCodec.json
     private val startedAtElapsedMs = SystemClock.elapsedRealtime()
     private val activeClients = ConcurrentHashMap<String, Long>()
     @Volatile private var lastReportedClientCount = -1
@@ -375,7 +375,7 @@ class LocalWebServer(
         if (body.isBlank()) {
             return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "请求体不能为空"))
         }
-        val req = runCatching { gson.fromJson(body, ChannelMutationRequest::class.java) }.getOrNull()
+        val req = runCatching { jsonCodec.decodeFromString(ChannelMutationRequest.serializer(), body) }.getOrNull()
             ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "JSON 格式错误"))
 
         val action = req.action?.lowercase(Locale.ROOT)?.trim().orEmpty()
@@ -468,7 +468,7 @@ class LocalWebServer(
 
     private fun handlePostFavorites(session: IHTTPSession): Response {
         val body = readUtf8Body(session)
-        val req = runCatching { gson.fromJson(body, FavoriteRequest::class.java) }.getOrNull()
+        val req = runCatching { jsonCodec.decodeFromString(FavoriteRequest.serializer(), body) }.getOrNull()
         val channelId = req?.channelId?.trim().orEmpty()
         if (channelId.isBlank()) {
             return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "缺少频道 ID"))
@@ -493,7 +493,7 @@ class LocalWebServer(
         }
 
         val (textToImport, customGroup) = if (rawBody.trimStart().startsWith("{")) {
-            val dto = runCatching { gson.fromJson(rawBody, ImportRequest::class.java) }.getOrNull()
+            val dto = runCatching { jsonCodec.decodeFromString(ImportRequest.serializer(), rawBody) }.getOrNull()
             val content = dto?.content.orEmpty()
             val grp = dto?.group?.trim()?.ifBlank { null }
             content to grp
@@ -539,7 +539,7 @@ class LocalWebServer(
         if (rawBody.isBlank()) {
             return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "请求体不能为空"))
         }
-        val req = runCatching { gson.fromJson(rawBody, ImportTextRequest::class.java) }.getOrNull()
+        val req = runCatching { jsonCodec.decodeFromString(ImportTextRequest.serializer(), rawBody) }.getOrNull()
             ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "JSON 格式错误"))
         val content = req.content.orEmpty()
         if (content.isBlank()) {
@@ -569,7 +569,7 @@ class LocalWebServer(
         if (rawBody.isBlank()) {
             return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "请求体不能为空"))
         }
-        val req = runCatching { gson.fromJson(rawBody, ImportUrlRequest::class.java) }.getOrNull()
+        val req = runCatching { jsonCodec.decodeFromString(ImportUrlRequest.serializer(), rawBody) }.getOrNull()
             ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "JSON 格式错误"))
         val url = req.url?.trim().orEmpty()
         if (!isHttpUrl(url)) {
@@ -720,7 +720,7 @@ class LocalWebServer(
         return newFixedLengthResponse(
             Response.Status.OK,
             "application/json; charset=utf-8",
-            gson.toJson(backup)
+            JsonCodec.toJsonString(backup)
         ).apply {
             addHeader("Content-Disposition", "attachment; filename=\"$fileName\"")
         }
@@ -731,7 +731,7 @@ class LocalWebServer(
         if (body.isBlank()) {
             return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "备份内容为空"))
         }
-        val req = runCatching { gson.fromJson(body, BackupRestoreRequest::class.java) }.getOrNull()
+        val req = runCatching { jsonCodec.decodeFromString(BackupRestoreRequest.serializer(), body) }.getOrNull()
             ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "备份 JSON 格式错误"))
 
         var restoredChannels = 0
@@ -814,7 +814,7 @@ class LocalWebServer(
         if (body.isBlank()) {
             return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "请求体不能为空"))
         }
-        val req = runCatching { gson.fromJson(body, ScriptMutationRequest::class.java) }.getOrNull()
+        val req = runCatching { jsonCodec.decodeFromString(ScriptMutationRequest.serializer(), body) }.getOrNull()
             ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "JSON 格式错误"))
 
         val action = req.action?.lowercase(Locale.ROOT)?.trim().orEmpty()
@@ -868,7 +868,7 @@ class LocalWebServer(
     private fun handlePostSubscriptionSync(session: IHTTPSession): Response {
         val body = readUtf8Body(session)
         val req = if (body.isNotBlank()) {
-            runCatching { gson.fromJson(body, SubscriptionSyncRequest::class.java) }.getOrNull()
+            runCatching { jsonCodec.decodeFromString(SubscriptionSyncRequest.serializer(), body) }.getOrNull()
         } else {
             null
         }
@@ -914,7 +914,7 @@ class LocalWebServer(
     private fun handlePostRestoreBuiltin(session: IHTTPSession): Response {
         val rawBody = readUtf8Body(session)
         val syncRemote = if (rawBody.isBlank()) true else {
-            runCatching { gson.fromJson(rawBody, RestoreBuiltinRequest::class.java)?.syncRemote }.getOrNull() ?: true
+            runCatching { jsonCodec.decodeFromString(RestoreBuiltinRequest.serializer(), rawBody).syncRemote }.getOrNull() ?: true
         }
         val restored = runBlocking(Dispatchers.IO) { repository.restoreBuiltinSources() }
         val syncRes = if (syncRemote) {
@@ -944,7 +944,7 @@ class LocalWebServer(
         if (body.isBlank()) {
             return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "请先粘贴或输入播放链接"))
         }
-        val req = runCatching { gson.fromJson(body, CastRequest::class.java) }.getOrNull()
+        val req = runCatching { jsonCodec.decodeFromString(CastRequest.serializer(), body) }.getOrNull()
             ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "JSON 格式错误"))
 
         val extractedUrl = extractFirstCastableUrl(req.url.orEmpty())
@@ -1059,7 +1059,7 @@ class LocalWebServer(
         if (body.isBlank()) {
             return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "指令不能为空"))
         }
-        val req = runCatching { gson.fromJson(body, RemoteCommandRequest::class.java) }.getOrNull()
+        val req = runCatching { jsonCodec.decodeFromString(RemoteCommandRequest.serializer(), body) }.getOrNull()
             ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "JSON 格式错误"))
 
         val command = (req.command ?: req.cmd).orEmpty().trim().uppercase(Locale.ROOT)
@@ -1238,7 +1238,7 @@ class LocalWebServer(
     private fun handlePostRecordStart(session: IHTTPSession): Response {
         val body = readUtf8Body(session)
         val req = if (body.isNotBlank()) {
-            runCatching { gson.fromJson(body, RecordStartRequest::class.java) }.getOrNull()
+            runCatching { jsonCodec.decodeFromString(RecordStartRequest.serializer(), body) }.getOrNull()
         } else null
         val channelId = req?.channelId?.trim().orEmpty()
         val durationMinutes = (req?.durationMinutes ?: 0).coerceIn(0, 720)
@@ -1256,7 +1256,7 @@ class LocalWebServer(
 
     private fun handlePostRecordDelete(session: IHTTPSession): Response {
         val body = readUtf8Body(session)
-        val req = runCatching { gson.fromJson(body, RecordDeleteRequest::class.java) }.getOrNull()
+        val req = runCatching { jsonCodec.decodeFromString(RecordDeleteRequest.serializer(), body) }.getOrNull()
         val recId = req?.id?.trim().orEmpty()
         if (recId.isBlank()) {
             return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "缺少录像 ID"))
@@ -1267,7 +1267,7 @@ class LocalWebServer(
 
     private fun handlePostRecordExportMp4(session: IHTTPSession): Response {
         val body = readUtf8Body(session)
-        val req = runCatching { gson.fromJson(body, RecordExportMp4Request::class.java) }.getOrNull()
+        val req = runCatching { jsonCodec.decodeFromString(RecordExportMp4Request.serializer(), body) }.getOrNull()
         val recId = req?.id?.trim().orEmpty()
         if (recId.isBlank()) {
             return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "缺少录像 ID"))
@@ -1287,7 +1287,7 @@ class LocalWebServer(
 
     private fun handlePostDvrSettings(session: IHTTPSession): Response {
         val body = readUtf8Body(session)
-        val req = runCatching { gson.fromJson(body, DvrSettingsUpdateRequest::class.java) }.getOrNull()
+        val req = runCatching { jsonCodec.decodeFromString(DvrSettingsUpdateRequest.serializer(), body) }.getOrNull()
             ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "JSON 格式错误"))
         val ok = runCatching {
             remoteListener.onRemoteUpdateDvrSettings(
@@ -1353,7 +1353,7 @@ class LocalWebServer(
     }
 
     private fun jsonResponse(status: Response.Status, body: Any): Response {
-        return newFixedLengthResponse(status, "application/json; charset=utf-8", gson.toJson(body)).apply {
+        return newFixedLengthResponse(status, "application/json; charset=utf-8", JsonCodec.toJsonString(body)).apply {
             addHeader("Cache-Control", "no-store")
         }
     }
@@ -1428,6 +1428,7 @@ class LocalWebServer(
         return SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
     }
 
+    @Serializable
     private data class StreamSourcePayload(
         val url: String? = null,
         val engine: String? = null,
@@ -1436,6 +1437,7 @@ class LocalWebServer(
         val label: String? = null
     )
 
+    @Serializable
     private data class ChannelPayload(
         val id: String? = null,
         val name: String? = null,
@@ -1444,6 +1446,7 @@ class LocalWebServer(
         val sources: List<StreamSourcePayload>? = null
     )
 
+    @Serializable
     private data class ChannelMutationRequest(
         val action: String? = null,
         val id: String? = null,
@@ -1464,31 +1467,37 @@ class LocalWebServer(
         )
     }
 
+    @Serializable
     private data class RestoreBuiltinRequest(
         val syncRemote: Boolean? = true
     )
 
+    @Serializable
     private data class FavoriteRequest(
         val channelId: String? = null
     )
 
+    @Serializable
     private data class ImportRequest(
         val content: String? = null,
         val group: String? = null
     )
 
+    @Serializable
     private data class ImportTextRequest(
         val content: String? = null,
         val group: String? = null,
         val replace: Boolean? = false
     )
 
+    @Serializable
     private data class ImportUrlRequest(
         val url: String? = null,
         val group: String? = null,
         val subscribe: Boolean? = true
     )
 
+    @Serializable
     private data class BackupRestoreRequest(
         val customChannels: List<ChannelPayload>? = null,
         val channels: List<ChannelPayload>? = null,
@@ -1534,6 +1543,7 @@ class LocalWebServer(
         override fun open(): OutputStream = out
     }
 
+    @Serializable
     private data class ScriptPayload(
         val id: String? = null,
         val name: String? = null,
@@ -1542,6 +1552,7 @@ class LocalWebServer(
         val enabled: Boolean? = null
     )
 
+    @Serializable
     private data class ScriptMutationRequest(
         val action: String? = null,
         val id: String? = null,
@@ -1560,12 +1571,14 @@ class LocalWebServer(
         )
     }
 
+    @Serializable
     private data class SubscriptionSyncRequest(
         val url: String? = null,
         val subscriptions: List<String>? = null,
         val autoRefreshMinutes: Int? = null
     )
 
+    @Serializable
     private data class CastRequest(
         val url: String? = null,
         val name: String? = null,
@@ -1575,6 +1588,7 @@ class LocalWebServer(
         val engine: String? = null
     )
 
+    @Serializable
     private data class RemoteCommandRequest(
         val command: String? = null,
         val cmd: String? = null,
@@ -1582,20 +1596,24 @@ class LocalWebServer(
         val value: Int? = null
     )
 
+    @Serializable
     private data class RecordStartRequest(
         val channelId: String? = null,
         val durationMinutes: Int? = 0
     )
 
+    @Serializable
     private data class RecordDeleteRequest(
         val id: String? = null
     )
 
+    @Serializable
     private data class RecordExportMp4Request(
         val id: String? = null,
         val replaceOriginal: Boolean? = false
     )
 
+    @Serializable
     private data class DvrSettingsUpdateRequest(
         val format: String? = null,
         val keepOriginalAfterRemux: Boolean? = null,
