@@ -244,6 +244,7 @@ class MainActivity : ComponentActivity() {
             if (!isCurrentlyInPip() && _uiState.value.overlay == OverlayMode.None) {
                 showHudTemporarily()
             }
+            localWebServer?.broadcastStatus()
         }
 
         override fun onLoadingChanged(isLoading: Boolean) {
@@ -1140,12 +1141,14 @@ class MainActivity : ComponentActivity() {
                     streamRecorder.recordings.collect { list ->
                         latestRecordingsList = list
                         _uiState.update { it.copy(recordings = list) }
+                        localWebServer?.broadcastEvent("recordings_updated")
                     }
                 }
                 launch {
                     streamRecorder.activeSnapshot.collect { snap ->
                         lastActiveRecSnapshot = snap
                         _uiState.update { it.copy(activeRecording = snap) }
+                        localWebServer?.broadcastStatus()
                     }
                 }
                 launch {
@@ -1843,12 +1846,14 @@ class MainActivity : ComponentActivity() {
     private fun ensureLocalWebServerStarted() {
         if (localWebServer != null) return
         lifecycleScope.launch(Dispatchers.IO) {
-            val server = LocalWebServer.startAvailable(
-                context = applicationContext,
-                repository = repository,
-                remoteListener = remoteControlListener,
-                preferredPort = LocalWebServer.DEFAULT_PORT
-            )
+            val server = runCatching {
+                LocalWebServer.startAvailable(
+                    context = applicationContext,
+                    repository = repository,
+                    remoteListener = remoteControlListener,
+                    preferredPort = LocalWebServer.DEFAULT_PORT
+                )
+            }.getOrNull()
             if (server != null) {
                 localWebServer = server
                 val ip = NetworkUtils.getLocalIpv4Address(applicationContext) ?: "127.0.0.1"

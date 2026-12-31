@@ -947,7 +947,7 @@ class StreamRecorder(
                 activeOutput = onPartRotationNeeded()
             }
 
-            val stream = res.body?.byteStream() ?: return SessionEndReason.DROPPED
+            val stream = res.body.byteStream()
             val buffer = ByteArray(STREAM_BUFFER_BYTES)
             var pendingSync = alignTsBoundary
             while (coroutineContext.isActive && !stopRequested) {
@@ -1023,13 +1023,13 @@ class StreamRecorder(
 
     private fun fetchText(url: String, source: StreamSource): String? = runCatching {
         httpClient.newCall(buildAuthorizedRequest(url, source).build()).execute().use { res ->
-            if (!res.isSuccessful) null else res.body?.string()
+            if (!res.isSuccessful) null else res.body.string()
         }
     }.getOrNull()
 
     private fun fetchBytes(url: String, source: StreamSource): ByteArray? = runCatching {
         httpClient.newCall(buildAuthorizedRequest(url, source).build()).execute().use { res ->
-            if (!res.isSuccessful) null else res.body?.bytes()
+            if (!res.isSuccessful) null else res.body.bytes()
         }
     }.getOrNull()
 

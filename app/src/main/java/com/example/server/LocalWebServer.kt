@@ -12,29 +12,80 @@ import com.example.model.SourceType
 import com.example.model.StreamSource
 import com.example.model.UserScript
 import com.example.player.YouTubeStreamResolver
-import fi.iki.elonen.NanoHTTPD
-import kotlinx.serialization.Serializable
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.withCharset
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.ApplicationCallPipeline
+import io.ktor.server.application.install
+import io.ktor.server.cio.CIO
+import io.ktor.server.cio.CIOApplicationEngine
+import io.ktor.server.engine.EmbeddedServer
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.plugins.cors.routing.CORS
+import io.ktor.server.plugins.defaultheaders.DefaultHeaders
+import io.ktor.server.plugins.origin
+import io.ktor.server.plugins.statuspages.StatusPages
+import io.ktor.server.request.header
+import io.ktor.server.request.path
+import io.ktor.server.request.receiveChannel
+import io.ktor.server.response.header
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.delete
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.routing
+import io.ktor.server.websocket.DefaultWebSocketServerSession
+import io.ktor.server.websocket.WebSockets
+import io.ktor.server.websocket.pingPeriod
+import io.ktor.server.websocket.timeout
+import io.ktor.server.websocket.webSocket
+import io.ktor.utils.io.readAvailable
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.Frame
+import io.ktor.websocket.close
+import io.ktor.websocket.readText
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
-import java.io.OutputStream
 import java.net.BindException
 import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.HashMap
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Duration.Companion.seconds
 
 class LocalWebServer(
     private val context: Context,
     private val repository: Repository,
     private val remoteListener: RemoteControlListener,
     port: Int = DEFAULT_PORT
-) : NanoHTTPD(port) {
+) {
 
     data class SourceStatusOption(
         val index: Int,
@@ -120,7 +171,13 @@ class LocalWebServer(
         fun onRemoteDeleteRecording(recordingId: String): Boolean = false
         fun onRemoteExportRecordingMp4(recordingId: String, replaceOriginal: Boolean): Boolean = false
         fun getDvrSettingsSnapshot(): Map<String, Any> = emptyMap()
-        fun onRemoteUpdateDvrSettings(format: String?, keepOriginal: Boolean?, qualityPolicy: String?, reconnectPolicy: String?, minFreeSpaceMb: Int?): Boolean = false
+        fun onRemoteUpdateDvrSettings(
+            format: String?,
+            keepOriginal: Boolean?,
+            qualityPolicy: String?,
+            reconnectPolicy: String?,
+            minFreeSpaceMb: Int?
+        ): Boolean = false
         fun getRecordingsSnapshot(): List<Map<String, Any>> = emptyList()
     }
 
@@ -129,158 +186,339 @@ class LocalWebServer(
     private val jsonCodec = JsonCodec.json
     private val startedAtElapsedMs = SystemClock.elapsedRealtime()
     private val activeClients = ConcurrentHashMap<String, Long>()
+    private val wsSessions = ConcurrentHashMap<String, DefaultWebSocketServerSession>()
     @Volatile private var lastReportedClientCount = -1
+    @Volatile private var cachedIndexHtml: String? = null
+    @Volatile private var serverEngine: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
+    private var serverScope: CoroutineScope? = null
+    private var statusBroadcastJob: Job? = null
 
     var boundPort: Int = port
         private set
 
-    init {
-        val baseDir = context.cacheDir ?: File(System.getProperty("java.io.tmpdir") ?: ".")
-        val tempDir = File(baseDir, "nanohttpd_tmp")
-        setTempFileManagerFactory(AppCacheTempFileManagerFactory(tempDir))
-    }
+    val listeningPort: Int
+        get() = boundPort
 
-    override fun start() {
-        start(SOCKET_READ_TIMEOUT, false)
-        boundPort = if (listeningPort > 0) listeningPort else boundPort
-    }
+    val activeWebSocketCount: Int
+        get() = wsSessions.size
 
-    override fun stop() {
-        activeClients.clear()
-        reportActiveClientsIfChanged(0)
-        super.stop()
-    }
-
-    override fun serve(session: IHTTPSession): Response {
-        if (session.method == Method.OPTIONS) {
-            return applySecurityAndCorsHeaders(
-                session,
-                newFixedLengthResponse(Response.Status.OK, MIME_PLAINTEXT, "")
-            )
-        }
-
-        val uri = session.uri.orEmpty().trimEnd('/').ifEmpty { "/" }
-        recordClientHeartbeat(session, uri)
-
-        return try {
-            val response = when {
-                session.method == Method.GET && (uri == "/" || uri == "/index.html") -> {
-                    serveWebConsole()
+    fun start() {
+        if (serverEngine != null) return
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        serverScope = scope
+        val engine = embeddedServer(CIO, host = "0.0.0.0", port = boundPort) {
+            install(DefaultHeaders) {
+                header("X-Content-Type-Options", "nosniff")
+                header("Referrer-Policy", "no-referrer")
+            }
+            install(ContentNegotiation) {
+                json(jsonCodec)
+            }
+            install(CORS) {
+                allowMethod(HttpMethod.Get)
+                allowMethod(HttpMethod.Post)
+                allowMethod(HttpMethod.Delete)
+                allowMethod(HttpMethod.Options)
+                allowHeader(HttpHeaders.ContentType)
+                allowHeader(HttpHeaders.Accept)
+                allowOrigins { origin -> isTrustedLanOrigin(origin) }
+            }
+            install(WebSockets) {
+                pingPeriod = 15.seconds
+                timeout = 30.seconds
+                maxFrameSize = 256L * 1024L
+                masking = false
+            }
+            install(StatusPages) {
+                exception<Throwable> { call, cause ->
+                    if (cause is CancellationException) throw cause
+                    call.respondJson(
+                        HttpStatusCode.InternalServerError,
+                        mapOf("ok" to false, "error" to (cause.message ?: "Internal server error"))
+                    )
                 }
-                session.method == Method.GET && uri == "/api/status" -> {
-                    handleGetStatus()
-                }
-                session.method == Method.GET && uri == "/api/channels" -> {
-                    handleGetChannels()
-                }
-                session.method == Method.POST && uri == "/api/channels" -> {
-                    handlePostChannels(session)
-                }
-                session.method == Method.DELETE && uri == "/api/channels" -> {
-                    handleDeleteChannel(session)
-                }
-                session.method == Method.POST && uri == "/api/favorites" -> {
-                    handlePostFavorites(session)
-                }
-                session.method == Method.POST && uri == "/api/import" -> {
-                    handlePostImport(session)
-                }
-                session.method == Method.POST && uri == "/api/import/text" -> {
-                    handlePostImportText(session)
-                }
-                session.method == Method.POST && uri == "/api/import/url" -> {
-                    handlePostImportUrl(session)
-                }
-                session.method == Method.GET && uri == "/api/export/txt" -> {
-                    handleExportTxt(session)
-                }
-                session.method == Method.GET && uri == "/api/export/m3u" -> {
-                    handleExportM3u()
-                }
-                session.method == Method.GET && uri == "/api/export/json" -> {
-                    handleExportJsonBackup()
-                }
-                session.method == Method.POST && uri == "/api/backup/restore" -> {
-                    handleRestoreJsonBackup(session)
-                }
-                session.method == Method.GET && uri == "/api/scripts" -> {
-                    handleGetScripts()
-                }
-                session.method == Method.POST && uri == "/api/scripts" -> {
-                    handlePostScripts(session)
-                }
-                session.method == Method.GET && uri == "/api/subscription" -> {
-                    handleGetSubscription()
-                }
-                session.method == Method.POST && uri == "/api/subscription/sync" -> {
-                    handlePostSubscriptionSync(session)
-                }
-                session.method == Method.POST && uri == "/api/subscription/epg" -> {
-                    handlePostSyncEpg()
-                }
-                session.method == Method.POST && uri == "/api/system/restore-builtin" -> {
-                    handlePostRestoreBuiltin(session)
-                }
-                session.method == Method.POST && uri == "/api/system/reset" -> {
-                    handlePostSystemReset()
-                }
-                session.method == Method.POST && uri == "/api/cast" -> {
-                    handlePostCast(session)
-                }
-                session.method == Method.GET && uri == "/api/recordings" -> {
-                    handleGetRecordings()
-                }
-                session.method == Method.POST && uri == "/api/record/start" -> {
-                    handlePostRecordStart(session)
-                }
-                session.method == Method.POST && uri == "/api/record/stop" -> {
-                    handlePostRecordStop()
-                }
-                session.method == Method.POST && uri == "/api/record/delete" -> {
-                    handlePostRecordDelete(session)
-                }
-                session.method == Method.POST && uri == "/api/record/export-mp4" -> {
-                    handlePostRecordExportMp4(session)
-                }
-                session.method == Method.GET && uri == "/api/dvr/settings" -> {
-                    handleGetDvrSettings()
-                }
-                session.method == Method.POST && uri == "/api/dvr/settings" -> {
-                    handlePostDvrSettings(session)
-                }
-                session.method == Method.POST && uri == "/api/remote" -> {
-                    handlePostRemote(session)
-                }
-                else -> {
-                    jsonResponse(Response.Status.NOT_FOUND, mapOf("ok" to false, "error" to "API not found: $uri"))
+                status(HttpStatusCode.NotFound) { call, _ ->
+                    val path = call.request.path().trimEnd('/').ifEmpty { "/" }
+                    call.respondJson(
+                        HttpStatusCode.NotFound,
+                        mapOf("ok" to false, "error" to "API not found: $path")
+                    )
                 }
             }
-            applySecurityAndCorsHeaders(session, response)
-        } catch (e: Exception) {
-            applySecurityAndCorsHeaders(
-                session,
-                jsonResponse(
-                    Response.Status.INTERNAL_ERROR,
-                    mapOf("ok" to false, "error" to (e.message ?: "Internal server error"))
-                )
-            )
+            intercept(ApplicationCallPipeline.Monitoring) {
+                val path = context.request.path().trimEnd('/').ifEmpty { "/" }
+                recordClientHeartbeat(context, path)
+                proceed()
+            }
+
+            routing {
+                get("/") { call.serveWebConsole() }
+                get("/index.html") { call.serveWebConsole() }
+
+                get("/api/status") { call.handleGetStatus() }
+                get("/api/channels") { call.handleGetChannels() }
+                post("/api/channels") { call.handlePostChannels() }
+                delete("/api/channels") { call.handleDeleteChannel() }
+                post("/api/favorites") { call.handlePostFavorites() }
+
+                post("/api/import") { call.handlePostImport() }
+                post("/api/import/text") { call.handlePostImportText() }
+                post("/api/import/url") { call.handlePostImportUrl() }
+
+                get("/api/export/txt") { call.handleExportTxt() }
+                get("/api/export/m3u") { call.handleExportM3u() }
+                get("/api/export/json") { call.handleExportJsonBackup() }
+                post("/api/backup/restore") { call.handleRestoreJsonBackup() }
+
+                get("/api/scripts") { call.handleGetScripts() }
+                post("/api/scripts") { call.handlePostScripts() }
+
+                get("/api/subscription") { call.handleGetSubscription() }
+                post("/api/subscription/sync") { call.handlePostSubscriptionSync() }
+                post("/api/subscription/epg") { call.handlePostSyncEpg() }
+
+                post("/api/system/restore-builtin") { call.handlePostRestoreBuiltin() }
+                post("/api/system/reset") { call.handlePostSystemReset() }
+                post("/api/cast") { call.handlePostCast() }
+
+                get("/api/recordings") { call.handleGetRecordings() }
+                post("/api/record/start") { call.handlePostRecordStart() }
+                post("/api/record/stop") { call.handlePostRecordStop() }
+                post("/api/record/delete") { call.handlePostRecordDelete() }
+                post("/api/record/export-mp4") { call.handlePostRecordExportMp4() }
+
+                get("/api/dvr/settings") { call.handleGetDvrSettings() }
+                post("/api/dvr/settings") { call.handlePostDvrSettings() }
+
+                post("/api/remote") { call.handlePostRemote() }
+
+                webSocket("/ws") {
+                    handleWebSocketSession(this)
+                }
+            }
+        }
+
+        try {
+            engine.start(wait = false)
+            serverEngine = engine
+            statusBroadcastJob = scope.launch {
+                while (isActive) {
+                    delay(WS_STATUS_PUSH_INTERVAL_MS)
+                    if (wsSessions.isNotEmpty()) {
+                        sendStatusFrameToAll()
+                    }
+                    pruneExpiredClients()
+                }
+            }
+        } catch (t: Throwable) {
+            runCatching { engine.stop(0L, 100L) }
+            scope.cancel()
+            serverScope = null
+            throw t
         }
     }
 
-    private fun recordClientHeartbeat(session: IHTTPSession, uri: String) {
-        if (uri == "/favicon.ico") return
-        val ip = session.headers["remote-addr"]
-            ?: session.headers["http-client-ip"]
-            ?: session.remoteIpAddress
-            ?: return
-        val uaHash = session.headers["user-agent"]?.hashCode() ?: 0
+    fun stop() {
+        statusBroadcastJob?.cancel()
+        statusBroadcastJob = null
+        val sessions = wsSessions.values.toList()
+        wsSessions.clear()
+        val scope = serverScope
+        serverScope = null
+        val engine = serverEngine
+        serverEngine = null
+        activeClients.clear()
+        reportActiveClientsIfChanged(0)
+        if (sessions.isNotEmpty()) {
+            sessions.forEach { session ->
+                runCatching {
+                    session.launch {
+                        runCatching { session.close(CloseReason(CloseReason.Codes.GOING_AWAY, "Server stopped")) }
+                    }
+                }
+            }
+        }
+        scope?.cancel()
+        runCatching { engine?.stop(150L, 500L) }
+    }
+
+    fun broadcastStatus() {
+        val scope = serverScope ?: return
+        if (wsSessions.isEmpty()) return
+        scope.launch {
+            sendStatusFrameToAll()
+        }
+    }
+
+    fun broadcastEvent(eventType: String, message: String = "") {
+        val scope = serverScope ?: return
+        if (wsSessions.isEmpty()) return
+        scope.launch {
+            val payload = buildJsonObject {
+                put("type", "event")
+                put("event", eventType)
+                if (message.isNotBlank()) put("message", message)
+                put("ts", System.currentTimeMillis())
+            }.toString()
+            broadcastRawText(payload)
+        }
+    }
+
+    private suspend fun handleWebSocketSession(session: DefaultWebSocketServerSession) {
+        val clientKey = "ws_${session.hashCode()}_${SystemClock.elapsedRealtimeNanos()}"
+        wsSessions[clientKey] = session
+        activeClients[clientKey] = SystemClock.elapsedRealtime()
+        reportActiveClientsIfChanged(currentActiveClientCount())
+
+        try {
+            val initialPayload = buildStatusEnvelopeJson()
+            session.send(Frame.Text(initialPayload))
+
+            for (frame in session.incoming) {
+                activeClients[clientKey] = SystemClock.elapsedRealtime()
+                if (frame is Frame.Text) {
+                    val raw = frame.readText().trim()
+                    if (raw.isNotEmpty()) {
+                        handleIncomingWebSocketText(session, raw)
+                    }
+                }
+            }
+        } catch (_: CancellationException) {
+            // Normal close
+        } catch (_: Throwable) {
+            // Ignore broken client socket
+        } finally {
+            wsSessions.remove(clientKey)
+            activeClients.remove(clientKey)
+            pruneExpiredClients()
+        }
+    }
+
+    private suspend fun handleIncomingWebSocketText(session: DefaultWebSocketServerSession, raw: String) {
+        val obj = runCatching { jsonCodec.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
+        val type = obj["type"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.ROOT).orEmpty()
+        when (type) {
+            "ping" -> {
+                val clientTs = obj["clientTs"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
+                val pong = buildJsonObject {
+                    put("type", "pong")
+                    put("clientTs", clientTs)
+                    put("serverTs", System.currentTimeMillis())
+                }.toString()
+                session.send(Frame.Text(pong))
+            }
+            "get_status" -> {
+                session.send(Frame.Text(buildStatusEnvelopeJson()))
+            }
+            "command" -> {
+                val command = (obj["command"] ?: obj["cmd"])?.jsonPrimitive?.contentOrNull
+                    .orEmpty()
+                    .trim()
+                    .uppercase(Locale.ROOT)
+                val channelId = obj["channelId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val numValue = obj["value"]?.jsonPrimitive?.intOrNull
+                val outcome = dispatchRemoteCommand(command, channelId, numValue)
+                val ack = buildJsonObject {
+                    put("type", "ack")
+                    put("command", command)
+                    put("ok", outcome.ok)
+                    if (!outcome.ok && outcome.error.isNotBlank()) put("error", outcome.error)
+                }.toString()
+                session.send(Frame.Text(ack))
+                if (outcome.ok) {
+                    delay(80L)
+                    sendStatusFrameToAll()
+                }
+            }
+        }
+    }
+
+    private suspend fun sendStatusFrameToAll() {
+        if (wsSessions.isEmpty()) return
+        val text = runCatching { buildStatusEnvelopeJson() }.getOrNull() ?: return
+        broadcastRawText(text)
+    }
+
+    private suspend fun broadcastRawText(text: String) {
+        val deadKeys = mutableListOf<String>()
+        for ((key, session) in wsSessions) {
+            try {
+                session.send(Frame.Text(text))
+            } catch (_: Throwable) {
+                deadKeys.add(key)
+            }
+        }
+        if (deadKeys.isNotEmpty()) {
+            deadKeys.forEach {
+                wsSessions.remove(it)
+                activeClients.remove(it)
+            }
+            pruneExpiredClients()
+        }
+    }
+
+    private suspend fun buildStatusEnvelopeJson(): String {
+        val statusMap = buildStatusPayloadMap()
+        val statusElement: JsonElement = JsonCodec.toJsonElement(statusMap)
+        val root = JsonObject(
+            mapOf(
+                "type" to JsonPrimitive("status"),
+                "ts" to JsonPrimitive(System.currentTimeMillis()),
+                "payload" to statusElement
+            )
+        )
+        return root.toString()
+    }
+
+    private suspend fun buildStatusPayloadMap(): Map<String, Any> {
+        val snapshot = runCatching { remoteListener.getStatusSnapshot() }.getOrDefault(PlayerStatusSnapshot())
+        val (channels, config) = withContext(Dispatchers.IO) {
+            repository.getChannelsSnapshot() to repository.getConfigSnapshot()
+        }
+        val sourceCount = channels.sumOf { it.sources.size }
+        val now = SystemClock.elapsedRealtime()
+        pruneExpiredClients(now)
+        val uptimeSec = ((now - startedAtElapsedMs) / 1000L).coerceAtLeast(0L)
+        val (dismissedCh, dismissedSrc) = repository.getDismissedBuiltinCounts()
+        return mapOf(
+            "ok" to true,
+            "engine" to SERVER_ENGINE_LABEL,
+            "wsEnabled" to true,
+            "wsClients" to wsSessions.size,
+            "status" to snapshot,
+            "channelCount" to channels.size,
+            "sourceCount" to sourceCount,
+            "favoriteCount" to config.favoriteChannelIds.size,
+            "favorites" to config.favoriteChannelIds,
+            "lastSyncTimestampMs" to config.lastSyncTimestampMs,
+            "subscriptionCount" to config.subscriptions.size,
+            "dismissedBuiltinChannels" to dismissedCh,
+            "dismissedBuiltinSources" to dismissedSrc,
+            "activeClients" to currentActiveClientCount(),
+            "uptimeSec" to uptimeSec,
+            "port" to boundPort
+        )
+    }
+
+    private fun recordClientHeartbeat(call: ApplicationCall, uri: String) {
+        if (uri == "/favicon.ico" || uri == "/ws") return
+        val ip = call.request.origin.remoteHost.ifBlank { return }
+        val uaHash = call.request.header(HttpHeaders.UserAgent)?.hashCode() ?: 0
         val clientKey = "$ip#$uaHash"
         val now = SystemClock.elapsedRealtime()
         activeClients[clientKey] = now
-        val cutoff = now - CLIENT_ACTIVE_WINDOW_MS
-        activeClients.entries.removeIf { it.value < cutoff }
-        reportActiveClientsIfChanged(activeClients.size)
+        pruneExpiredClients(now)
     }
+
+    private fun pruneExpiredClients(now: Long = SystemClock.elapsedRealtime()) {
+        val cutoff = now - CLIENT_ACTIVE_WINDOW_MS
+        activeClients.entries.removeIf { (key, ts) ->
+            !key.startsWith("ws_") && ts < cutoff
+        }
+        reportActiveClientsIfChanged(currentActiveClientCount())
+    }
+
+    private fun currentActiveClientCount(): Int = maxOf(activeClients.size, wsSessions.size)
 
     private fun reportActiveClientsIfChanged(count: Int) {
         if (count == lastReportedClientCount) return
@@ -288,49 +526,26 @@ class LocalWebServer(
         mainHandler.post { remoteListener.onActiveClientsChanged(count) }
     }
 
-    private fun serveWebConsole(): Response {
-        val htmlBytes = appContext.assets.open(WEB_ASSET_PATH).use { it.readBytes() }
-        val html = String(htmlBytes, Charsets.UTF_8)
-        return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html).apply {
-            addHeader("Cache-Control", "no-store")
-        }
-    }
-
-    private fun handleGetStatus(): Response {
-        val snapshot = runCatching { remoteListener.getStatusSnapshot() }.getOrDefault(PlayerStatusSnapshot())
-        val channels = runBlocking(Dispatchers.IO) { repository.getChannelsSnapshot() }
-        val config = runBlocking(Dispatchers.IO) { repository.getConfigSnapshot() }
-        val sourceCount = channels.sumOf { it.sources.size }
-        val now = SystemClock.elapsedRealtime()
-        val cutoff = now - CLIENT_ACTIVE_WINDOW_MS
-        activeClients.entries.removeIf { it.value < cutoff }
-        val uptimeSec = ((now - startedAtElapsedMs) / 1000L).coerceAtLeast(0L)
-        reportActiveClientsIfChanged(activeClients.size)
-
-        val (dismissedCh, dismissedSrc) = repository.getDismissedBuiltinCounts()
-        return jsonResponse(
-            Response.Status.OK,
-            mapOf(
-                "ok" to true,
-                "status" to snapshot,
-                "channelCount" to channels.size,
-                "sourceCount" to sourceCount,
-                "favoriteCount" to config.favoriteChannelIds.size,
-                "favorites" to config.favoriteChannelIds,
-                "lastSyncTimestampMs" to config.lastSyncTimestampMs,
-                "subscriptionCount" to config.subscriptions.size,
-                "dismissedBuiltinChannels" to dismissedCh,
-                "dismissedBuiltinSources" to dismissedSrc,
-                "activeClients" to activeClients.size,
-                "uptimeSec" to uptimeSec,
-                "port" to boundPort
-            )
+    private suspend fun ApplicationCall.serveWebConsole() {
+        val html = cachedIndexHtml ?: withContext(Dispatchers.IO) {
+            appContext.assets.open(WEB_ASSET_PATH).use { String(it.readBytes(), Charsets.UTF_8) }
+        }.also { cachedIndexHtml = it }
+        response.header(HttpHeaders.CacheControl, "no-store")
+        respondText(
+            text = html,
+            contentType = ContentType.Text.Html.withCharset(Charsets.UTF_8),
+            status = HttpStatusCode.OK
         )
     }
 
-    private fun handleGetChannels(): Response {
-        val channels = runBlocking(Dispatchers.IO) { repository.getChannelsSnapshot() }
-        val favIds = repository.getFavoriteChannelIdsSnapshot()
+    private suspend fun ApplicationCall.handleGetStatus() {
+        respondJson(HttpStatusCode.OK, buildStatusPayloadMap())
+    }
+
+    private suspend fun ApplicationCall.handleGetChannels() {
+        val (channels, favIds) = withContext(Dispatchers.IO) {
+            repository.getChannelsSnapshot() to repository.getFavoriteChannelIdsSnapshot()
+        }
         val groups = channels.map { it.group }.distinct()
         val payload = channels.mapIndexed { index, ch ->
             val (curProg, _) = repository.getCurrentAndNextProgram(ch)
@@ -357,8 +572,8 @@ class LocalWebServer(
             )
         }
         val (dismissedCh, dismissedSrc) = repository.getDismissedBuiltinCounts()
-        return jsonResponse(
-            Response.Status.OK,
+        respondJson(
+            HttpStatusCode.OK,
             mapOf(
                 "ok" to true,
                 "channels" to payload,
@@ -370,47 +585,60 @@ class LocalWebServer(
         )
     }
 
-    private fun handlePostChannels(session: IHTTPSession): Response {
-        val body = readUtf8Body(session)
+    private suspend fun ApplicationCall.handlePostChannels() {
+        val body = readUtf8BodyCapped()
         if (body.isBlank()) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "请求体不能为空"))
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "请求体不能为空"))
+            return
         }
         val req = runCatching { jsonCodec.decodeFromString(ChannelMutationRequest.serializer(), body) }.getOrNull()
-            ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "JSON 格式错误"))
+        if (req == null) {
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "JSON 格式错误"))
+            return
+        }
 
         val action = req.action?.lowercase(Locale.ROOT)?.trim().orEmpty()
         if (action == "delete") {
             val targetId = req.id?.trim().orEmpty()
             if (targetId.isBlank()) {
-                return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "缺少频道 ID"))
+                respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "缺少频道 ID"))
+                return
             }
-            val removed = runBlocking(Dispatchers.IO) { repository.removeChannel(targetId) }
-            return jsonResponse(Response.Status.OK, mapOf("ok" to removed, "deletedId" to targetId))
+            val removed = withContext(Dispatchers.IO) { repository.removeChannel(targetId) }
+            if (removed) broadcastEvent("channels_updated")
+            respondJson(HttpStatusCode.OK, mapOf("ok" to removed, "deletedId" to targetId))
+            return
         }
         if (action == "batch_delete") {
             val ids = req.ids.orEmpty().map { it.trim() }.filter { it.isNotBlank() }.distinct().take(MAX_BATCH_DELETE)
             if (ids.isEmpty()) {
-                return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "请先选择要删除的频道"))
+                respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "请先选择要删除的频道"))
+                return
             }
-            var deleted = 0
-            runBlocking(Dispatchers.IO) {
+            val deleted = withContext(Dispatchers.IO) {
+                var count = 0
                 for (id in ids) {
-                    if (repository.removeChannel(id)) deleted++
+                    if (repository.removeChannel(id)) count++
                 }
+                count
             }
-            return jsonResponse(Response.Status.OK, mapOf("ok" to (deleted > 0), "deletedCount" to deleted))
+            if (deleted > 0) broadcastEvent("channels_updated")
+            respondJson(HttpStatusCode.OK, mapOf("ok" to (deleted > 0), "deletedCount" to deleted))
+            return
         }
         if (action == "delete_source") {
             val targetId = req.id?.trim().orEmpty()
             val sourceIndex = req.sourceIndex ?: -1
             if (targetId.isBlank() || sourceIndex < 0) {
-                return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "缺少有效的频道 ID 或线路序号"))
+                respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "缺少有效的频道 ID 或线路序号"))
+                return
             }
-            val (removed, channelRemoved) = runBlocking(Dispatchers.IO) {
+            val (removed, channelRemoved) = withContext(Dispatchers.IO) {
                 repository.removeChannelSource(targetId, sourceIndex)
             }
-            return jsonResponse(
-                Response.Status.OK,
+            if (removed) broadcastEvent("channels_updated")
+            respondJson(
+                HttpStatusCode.OK,
                 mapOf(
                     "ok" to removed,
                     "deletedId" to targetId,
@@ -418,12 +646,14 @@ class LocalWebServer(
                     "channelRemoved" to channelRemoved
                 )
             )
+            return
         }
 
         val chDto = req.channel ?: req.toChannelPayload()
         val name = chDto.name?.trim().orEmpty()
         if (name.isBlank()) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "频道名称不能为空"))
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "频道名称不能为空"))
+            return
         }
 
         val sources = chDto.sources.orEmpty().mapIndexedNotNull { idx, s ->
@@ -438,7 +668,8 @@ class LocalWebServer(
         }.toMutableList()
 
         if (sources.isEmpty()) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "至少需要一条有效 http/https 播放地址"))
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "至少需要一条有效 http/https 播放地址"))
+            return
         }
 
         val safeLogo = chDto.logo?.trim().orEmpty().takeIf { it.isEmpty() || isHttpUrl(it) }.orEmpty()
@@ -451,32 +682,38 @@ class LocalWebServer(
             sourceType = SourceType.CUSTOM
         )
 
-        runBlocking(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             repository.addOrUpdateCustomChannel(channel)
         }
-        return jsonResponse(Response.Status.OK, mapOf("ok" to true))
+        broadcastEvent("channels_updated")
+        respondJson(HttpStatusCode.OK, mapOf("ok" to true))
     }
 
-    private fun handleDeleteChannel(session: IHTTPSession): Response {
-        val targetId = session.parms["id"]?.trim().orEmpty()
+    private suspend fun ApplicationCall.handleDeleteChannel() {
+        val targetId = request.queryParameters["id"]?.trim().orEmpty()
         if (targetId.isBlank()) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "缺少频道 ID"))
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "缺少频道 ID"))
+            return
         }
-        val removed = runBlocking(Dispatchers.IO) { repository.removeChannel(targetId) }
-        return jsonResponse(Response.Status.OK, mapOf("ok" to removed, "deletedId" to targetId))
+        val removed = withContext(Dispatchers.IO) { repository.removeChannel(targetId) }
+        if (removed) broadcastEvent("channels_updated")
+        respondJson(HttpStatusCode.OK, mapOf("ok" to removed, "deletedId" to targetId))
     }
 
-    private fun handlePostFavorites(session: IHTTPSession): Response {
-        val body = readUtf8Body(session)
+    private suspend fun ApplicationCall.handlePostFavorites() {
+        val body = readUtf8BodyCapped()
         val req = runCatching { jsonCodec.decodeFromString(FavoriteRequest.serializer(), body) }.getOrNull()
         val channelId = req?.channelId?.trim().orEmpty()
         if (channelId.isBlank()) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "缺少频道 ID"))
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "缺少频道 ID"))
+            return
         }
-        val isFav = runBlocking(Dispatchers.IO) { repository.toggleFavoriteChannel(channelId) }
+        val isFav = withContext(Dispatchers.IO) { repository.toggleFavoriteChannel(channelId) }
         mainHandler.post { remoteListener.onRemoteToggleFavorite(channelId) }
-        return jsonResponse(
-            Response.Status.OK,
+        broadcastEvent("favorites_updated")
+        broadcastStatus()
+        respondJson(
+            HttpStatusCode.OK,
             mapOf(
                 "ok" to true,
                 "channelId" to channelId,
@@ -486,10 +723,11 @@ class LocalWebServer(
         )
     }
 
-    private fun handlePostImport(session: IHTTPSession): Response {
-        val rawBody = readUtf8Body(session)
+    private suspend fun ApplicationCall.handlePostImport() {
+        val rawBody = readUtf8BodyCapped()
         if (rawBody.isBlank()) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "导入文本为空"))
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "导入文本为空"))
+            return
         }
 
         val (textToImport, customGroup) = if (rawBody.trimStart().startsWith("{")) {
@@ -502,7 +740,8 @@ class LocalWebServer(
         }
 
         if (textToImport.isBlank()) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "未检测到可导入内容"))
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "未检测到可导入内容"))
+            return
         }
 
         val trimmedStart = textToImport.removePrefix("\uFEFF").trimStart()
@@ -514,16 +753,16 @@ class LocalWebServer(
             else -> "tvauto"
         }
 
-        val (importedChannels, importedSources) = runBlocking(Dispatchers.IO) {
+        val (importedChannels, importedSources) = withContext(Dispatchers.IO) {
             repository.importMixedPlaylist(
                 rawContent = textToImport,
                 defaultGroup = customGroup ?: Repository.DEFAULT_WEB_GROUP,
                 replaceExistingCustom = false
             )
         }
-
-        return jsonResponse(
-            Response.Status.OK,
+        if (importedChannels > 0) broadcastEvent("channels_updated")
+        respondJson(
+            HttpStatusCode.OK,
             mapOf(
                 "ok" to (importedChannels > 0),
                 "importedCount" to importedChannels,
@@ -534,28 +773,34 @@ class LocalWebServer(
         )
     }
 
-    private fun handlePostImportText(session: IHTTPSession): Response {
-        val rawBody = readJsonBody(session)
+    private suspend fun ApplicationCall.handlePostImportText() {
+        val rawBody = readUtf8BodyCapped()
         if (rawBody.isBlank()) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "请求体不能为空"))
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "请求体不能为空"))
+            return
         }
         val req = runCatching { jsonCodec.decodeFromString(ImportTextRequest.serializer(), rawBody) }.getOrNull()
-            ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "JSON 格式错误"))
+        if (req == null) {
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "JSON 格式错误"))
+            return
+        }
         val content = req.content.orEmpty()
         if (content.isBlank()) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "导入内容不能为空"))
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "导入内容不能为空"))
+            return
         }
         val group = req.group?.trim()?.ifBlank { null } ?: Repository.GROUP_CUSTOM
         val replace = req.replace ?: false
-        val (channels, sources) = runBlocking(Dispatchers.IO) {
+        val (channels, sources) = withContext(Dispatchers.IO) {
             repository.importMixedPlaylist(
                 rawContent = content,
                 defaultGroup = group,
                 replaceExistingCustom = replace
             )
         }
-        return jsonResponse(
-            Response.Status.OK,
+        if (channels > 0) broadcastEvent("channels_updated")
+        respondJson(
+            HttpStatusCode.OK,
             mapOf(
                 "ok" to (channels > 0),
                 "channels" to channels,
@@ -564,24 +809,30 @@ class LocalWebServer(
         )
     }
 
-    private fun handlePostImportUrl(session: IHTTPSession): Response {
-        val rawBody = readJsonBody(session)
+    private suspend fun ApplicationCall.handlePostImportUrl() {
+        val rawBody = readUtf8BodyCapped()
         if (rawBody.isBlank()) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "请求体不能为空"))
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "请求体不能为空"))
+            return
         }
         val req = runCatching { jsonCodec.decodeFromString(ImportUrlRequest.serializer(), rawBody) }.getOrNull()
-            ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "JSON 格式错误"))
+        if (req == null) {
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "JSON 格式错误"))
+            return
+        }
         val url = req.url?.trim().orEmpty()
         if (!isHttpUrl(url)) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "仅支持有效的 http/https 订阅链接"))
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "仅支持有效的 http/https 订阅链接"))
+            return
         }
         val rawGroup = req.group?.trim().orEmpty()
         val group = rawGroup.ifBlank { Repository.GROUP_CUSTOM }
         val subscribe = req.subscribe ?: true
+
         if (YouTubeStreamResolver.isYouTubeUrl(url)) {
             val ytGroup = rawGroup.ifBlank { Repository.GROUP_YOUTUBE }
             val normalized = YouTubeStreamResolver.normalizeYouTubeUrl(url)
-            val outcome = runBlocking(Dispatchers.IO) {
+            val outcome = withContext(Dispatchers.IO) {
                 runCatching {
                     val resolver = YouTubeStreamResolver()
                     val title = resolver.fetchFriendlyTitle(normalized)
@@ -604,16 +855,17 @@ class LocalWebServer(
                     repository.addOrUpdateCustomChannel(channel)
                     if (subscribe) {
                         repository.updateConfig { cfg ->
-                            cfg.copy(favoriteChannelIds = cfg.favoriteChannelIds + channelId)
+                            cfg.copy(favoriteChannelIds = (cfg.favoriteChannelIds + channelId).distinct())
                         }
                     }
                     channel
                 }
             }
-            return outcome.fold(
+            outcome.fold(
                 onSuccess = { ch ->
-                    jsonResponse(
-                        Response.Status.OK,
+                    broadcastEvent("channels_updated")
+                    respondJson(
+                        HttpStatusCode.OK,
                         mapOf(
                             "ok" to true,
                             "channels" to 1,
@@ -625,14 +877,16 @@ class LocalWebServer(
                     )
                 },
                 onFailure = { err ->
-                    jsonResponse(
-                        Response.Status.BAD_REQUEST,
+                    respondJson(
+                        HttpStatusCode.BadRequest,
                         mapOf("ok" to false, "error" to (err.message ?: "YouTube 链接导入失败"))
                     )
                 }
             )
+            return
         }
-        val outcome = runBlocking(Dispatchers.IO) {
+
+        val outcome = withContext(Dispatchers.IO) {
             runCatching {
                 repository.importFromUrl(
                     playlistUrl = url,
@@ -641,10 +895,11 @@ class LocalWebServer(
                 )
             }
         }
-        return outcome.fold(
+        outcome.fold(
             onSuccess = { (channels, sources) ->
-                jsonResponse(
-                    Response.Status.OK,
+                if (channels > 0) broadcastEvent("channels_updated")
+                respondJson(
+                    HttpStatusCode.OK,
                     mapOf(
                         "ok" to (channels > 0),
                         "channels" to channels,
@@ -653,25 +908,28 @@ class LocalWebServer(
                 )
             },
             onFailure = { err ->
-                jsonResponse(
-                    Response.Status.BAD_REQUEST,
+                respondJson(
+                    HttpStatusCode.BadRequest,
                     mapOf("ok" to false, "error" to (err.message ?: "远程链接导入失败"))
                 )
             }
         )
     }
 
-    private fun handleExportTxt(session: IHTTPSession): Response {
-        val onlyWeb = session.parms["scope"]?.equals("web", ignoreCase = true) == true
-        val txt = runBlocking(Dispatchers.IO) { repository.exportTvAutoText(onlyWebOrCustom = onlyWeb) }
+    private suspend fun ApplicationCall.handleExportTxt() {
+        val onlyWeb = request.queryParameters["scope"]?.equals("web", ignoreCase = true) == true
+        val txt = withContext(Dispatchers.IO) { repository.exportTvAutoText(onlyWebOrCustom = onlyWeb) }
         val fileName = "tiviauto_channels_${currentDateStamp()}.txt"
-        return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", txt).apply {
-            addHeader("Content-Disposition", "attachment; filename=\"$fileName\"")
-        }
+        response.header(HttpHeaders.ContentDisposition, "attachment; filename=\"$fileName\"")
+        respondText(
+            text = txt,
+            contentType = ContentType.Text.Plain.withCharset(Charsets.UTF_8),
+            status = HttpStatusCode.OK
+        )
     }
 
-    private fun handleExportM3u(): Response {
-        val channels = runBlocking(Dispatchers.IO) { repository.getChannelsSnapshot() }
+    private suspend fun ApplicationCall.handleExportM3u() {
+        val channels = withContext(Dispatchers.IO) { repository.getChannelsSnapshot() }
         val sb = StringBuilder("#EXTM3U\n")
         for (ch in channels) {
             for (src in ch.sources) {
@@ -691,17 +949,16 @@ class LocalWebServer(
             }
         }
         val fileName = "tiviauto_channels_${currentDateStamp()}.m3u"
-        return newFixedLengthResponse(
-            Response.Status.OK,
-            "audio/x-mpegurl; charset=utf-8",
-            sb.toString()
-        ).apply {
-            addHeader("Content-Disposition", "attachment; filename=\"$fileName\"")
-        }
+        response.header(HttpHeaders.ContentDisposition, "attachment; filename=\"$fileName\"")
+        respondText(
+            text = sb.toString(),
+            contentType = ContentType("audio", "x-mpegurl").withCharset(Charsets.UTF_8),
+            status = HttpStatusCode.OK
+        )
     }
 
-    private fun handleExportJsonBackup(): Response {
-        val backup = runBlocking(Dispatchers.IO) {
+    private suspend fun ApplicationCall.handleExportJsonBackup() {
+        val backup = withContext(Dispatchers.IO) {
             val channels = repository.getChannelsSnapshot()
             val scripts = repository.getScriptsSnapshot()
             val config = repository.getConfigSnapshot()
@@ -717,26 +974,29 @@ class LocalWebServer(
             )
         }
         val fileName = "tiviauto_backup_${currentDateStamp()}.json"
-        return newFixedLengthResponse(
-            Response.Status.OK,
-            "application/json; charset=utf-8",
-            JsonCodec.toJsonString(backup)
-        ).apply {
-            addHeader("Content-Disposition", "attachment; filename=\"$fileName\"")
-        }
+        response.header(HttpHeaders.ContentDisposition, "attachment; filename=\"$fileName\"")
+        respondText(
+            text = JsonCodec.toJsonString(backup),
+            contentType = ContentType.Application.Json.withCharset(Charsets.UTF_8),
+            status = HttpStatusCode.OK
+        )
     }
 
-    private fun handleRestoreJsonBackup(session: IHTTPSession): Response {
-        val body = readUtf8Body(session)
+    private suspend fun ApplicationCall.handleRestoreJsonBackup() {
+        val body = readUtf8BodyCapped()
         if (body.isBlank()) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "备份内容为空"))
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "备份内容为空"))
+            return
         }
         val req = runCatching { jsonCodec.decodeFromString(BackupRestoreRequest.serializer(), body) }.getOrNull()
-            ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "备份 JSON 格式错误"))
+        if (req == null) {
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "备份 JSON 格式错误"))
+            return
+        }
 
-        var restoredChannels = 0
-        var restoredScripts = 0
-        runBlocking(Dispatchers.IO) {
+        val (restoredChannels, restoredScripts) = withContext(Dispatchers.IO) {
+            var chCount = 0
+            var scCount = 0
             val channelList = req.customChannels.takeIf { !it.isNullOrEmpty() } ?: req.channels.orEmpty()
             for (ch in channelList) {
                 val cleanName = ch.name?.trim().orEmpty()
@@ -762,7 +1022,7 @@ class LocalWebServer(
                             sourceType = SourceType.CUSTOM
                         )
                     )
-                    restoredChannels++
+                    chCount++
                 }
             }
             for (s in req.scripts.orEmpty()) {
@@ -779,7 +1039,7 @@ class LocalWebServer(
                             enabled = s.enabled ?: true
                         )
                     )
-                    restoredScripts++
+                    scCount++
                 }
             }
             val safeSubs = req.subscriptions?.map { it.trim() }?.filter { isHttpUrl(it) }
@@ -793,9 +1053,11 @@ class LocalWebServer(
                     )
                 }
             }
+            chCount to scCount
         }
-        return jsonResponse(
-            Response.Status.OK,
+        broadcastEvent("channels_updated")
+        respondJson(
+            HttpStatusCode.OK,
             mapOf(
                 "ok" to true,
                 "restoredChannels" to restoredChannels,
@@ -804,37 +1066,45 @@ class LocalWebServer(
         )
     }
 
-    private fun handleGetScripts(): Response {
-        val scripts = runBlocking(Dispatchers.IO) { repository.getScriptsSnapshot() }
-        return jsonResponse(Response.Status.OK, mapOf("ok" to true, "scripts" to scripts))
+    private suspend fun ApplicationCall.handleGetScripts() {
+        val scripts = withContext(Dispatchers.IO) { repository.getScriptsSnapshot() }
+        respondJson(HttpStatusCode.OK, mapOf("ok" to true, "scripts" to scripts))
     }
 
-    private fun handlePostScripts(session: IHTTPSession): Response {
-        val body = readUtf8Body(session)
+    private suspend fun ApplicationCall.handlePostScripts() {
+        val body = readUtf8BodyCapped()
         if (body.isBlank()) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "请求体不能为空"))
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "请求体不能为空"))
+            return
         }
         val req = runCatching { jsonCodec.decodeFromString(ScriptMutationRequest.serializer(), body) }.getOrNull()
-            ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "JSON 格式错误"))
+        if (req == null) {
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "JSON 格式错误"))
+            return
+        }
 
         val action = req.action?.lowercase(Locale.ROOT)?.trim().orEmpty()
         when (action) {
             "delete" -> {
                 val id = req.id?.trim().orEmpty()
                 if (id.isBlank()) {
-                    return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "缺少脚本 ID"))
+                    respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "缺少脚本 ID"))
+                    return
                 }
-                val removed = runBlocking(Dispatchers.IO) { repository.deleteScript(id) }
-                return jsonResponse(Response.Status.OK, mapOf("ok" to removed))
+                val removed = withContext(Dispatchers.IO) { repository.deleteScript(id) }
+                if (removed) broadcastEvent("scripts_updated")
+                respondJson(HttpStatusCode.OK, mapOf("ok" to removed))
             }
             "toggle" -> {
                 val id = req.id?.trim().orEmpty()
                 val enabled = req.enabled ?: true
                 if (id.isBlank()) {
-                    return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "缺少脚本 ID"))
+                    respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "缺少脚本 ID"))
+                    return
                 }
-                val toggled = runBlocking(Dispatchers.IO) { repository.toggleScript(id, enabled) }
-                return jsonResponse(Response.Status.OK, mapOf("ok" to toggled))
+                val toggled = withContext(Dispatchers.IO) { repository.toggleScript(id, enabled) }
+                if (toggled) broadcastEvent("scripts_updated")
+                respondJson(HttpStatusCode.OK, mapOf("ok" to toggled))
             }
             else -> {
                 val dto = req.script ?: req.toScriptPayload()
@@ -842,10 +1112,11 @@ class LocalWebServer(
                 val matchPattern = dto.matchPattern?.trim().orEmpty()
                 val jsCode = dto.jsCode.orEmpty()
                 if (name.isBlank() || matchPattern.isBlank() || jsCode.isBlank()) {
-                    return jsonResponse(
-                        Response.Status.BAD_REQUEST,
+                    respondJson(
+                        HttpStatusCode.BadRequest,
                         mapOf("ok" to false, "error" to "脚本名称、匹配规则和 JS 代码不能为空")
                     )
+                    return
                 }
                 val script = UserScript(
                     id = dto.id?.trim().orEmpty(),
@@ -854,26 +1125,27 @@ class LocalWebServer(
                     jsCode = jsCode,
                     enabled = dto.enabled ?: true
                 )
-                runBlocking(Dispatchers.IO) { repository.saveScript(script) }
-                return jsonResponse(Response.Status.OK, mapOf("ok" to true))
+                withContext(Dispatchers.IO) { repository.saveScript(script) }
+                broadcastEvent("scripts_updated")
+                respondJson(HttpStatusCode.OK, mapOf("ok" to true))
             }
         }
     }
 
-    private fun handleGetSubscription(): Response {
-        val config = runBlocking(Dispatchers.IO) { repository.getConfigSnapshot() }
-        return jsonResponse(Response.Status.OK, mapOf("ok" to true, "config" to config))
+    private suspend fun ApplicationCall.handleGetSubscription() {
+        val config = withContext(Dispatchers.IO) { repository.getConfigSnapshot() }
+        respondJson(HttpStatusCode.OK, mapOf("ok" to true, "config" to config))
     }
 
-    private fun handlePostSubscriptionSync(session: IHTTPSession): Response {
-        val body = readUtf8Body(session)
+    private suspend fun ApplicationCall.handlePostSubscriptionSync() {
+        val body = readUtf8BodyCapped()
         val req = if (body.isNotBlank()) {
             runCatching { jsonCodec.decodeFromString(SubscriptionSyncRequest.serializer(), body) }.getOrNull()
         } else {
             null
         }
 
-        val syncResult = runBlocking(Dispatchers.IO) {
+        val syncResult = withContext(Dispatchers.IO) {
             if (req != null) {
                 val rawUrls = when {
                     req.subscriptions != null -> req.subscriptions
@@ -893,9 +1165,9 @@ class LocalWebServer(
             }
             repository.syncSubscriptions()
         }
-
-        return jsonResponse(
-            Response.Status.OK,
+        if (syncResult.success) broadcastEvent("subscription_updated")
+        respondJson(
+            HttpStatusCode.OK,
             mapOf(
                 "ok" to syncResult.success,
                 "result" to syncResult
@@ -903,26 +1175,28 @@ class LocalWebServer(
         )
     }
 
-    private fun handlePostSyncEpg(): Response {
-        val ok = runBlocking(Dispatchers.IO) {
+    private suspend fun ApplicationCall.handlePostSyncEpg() {
+        val ok = withContext(Dispatchers.IO) {
             runCatching { repository.syncEpg() }.isSuccess
         }
         mainHandler.post { remoteListener.onRemoteSyncEpg() }
-        return jsonResponse(Response.Status.OK, mapOf("ok" to ok))
+        respondJson(HttpStatusCode.OK, mapOf("ok" to ok))
     }
 
-    private fun handlePostRestoreBuiltin(session: IHTTPSession): Response {
-        val rawBody = readUtf8Body(session)
+    private suspend fun ApplicationCall.handlePostRestoreBuiltin() {
+        val rawBody = readUtf8BodyCapped()
         val syncRemote = if (rawBody.isBlank()) true else {
-            runCatching { jsonCodec.decodeFromString(RestoreBuiltinRequest.serializer(), rawBody).syncRemote }.getOrNull() ?: true
+            runCatching { jsonCodec.decodeFromString(RestoreBuiltinRequest.serializer(), rawBody).syncRemote }
+                .getOrNull() ?: true
         }
-        val restored = runBlocking(Dispatchers.IO) { repository.restoreBuiltinSources() }
-        val syncRes = if (syncRemote) {
-            runBlocking(Dispatchers.IO) { runCatching { repository.syncSubscriptions() }.getOrNull() }
-        } else null
-        val totalAfter = runBlocking(Dispatchers.IO) { repository.getChannelsSnapshot().size }
-        return jsonResponse(
-            Response.Status.OK,
+        val (restored, syncRes, totalAfter) = withContext(Dispatchers.IO) {
+            val r = repository.restoreBuiltinSources()
+            val s = if (syncRemote) runCatching { repository.syncSubscriptions() }.getOrNull() else null
+            Triple(r, s, repository.getChannelsSnapshot().size)
+        }
+        broadcastEvent("channels_updated")
+        respondJson(
+            HttpStatusCode.OK,
             mapOf(
                 "ok" to true,
                 "restoredChannels" to restored.restoredChannels,
@@ -934,34 +1208,41 @@ class LocalWebServer(
         )
     }
 
-    private fun handlePostSystemReset(): Response {
-        runBlocking(Dispatchers.IO) { repository.resetToDefaults() }
-        return jsonResponse(Response.Status.OK, mapOf("ok" to true))
+    private suspend fun ApplicationCall.handlePostSystemReset() {
+        withContext(Dispatchers.IO) { repository.resetToDefaults() }
+        broadcastEvent("channels_updated")
+        respondJson(HttpStatusCode.OK, mapOf("ok" to true))
     }
 
-    private fun handlePostCast(session: IHTTPSession): Response {
-        val body = readUtf8Body(session)
+    private suspend fun ApplicationCall.handlePostCast() {
+        val body = readUtf8BodyCapped()
         if (body.isBlank()) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "请先粘贴或输入播放链接"))
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "请先粘贴或输入播放链接"))
+            return
         }
         val req = runCatching { jsonCodec.decodeFromString(CastRequest.serializer(), body) }.getOrNull()
-            ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "JSON 格式错误"))
+        if (req == null) {
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "JSON 格式错误"))
+            return
+        }
 
         val extractedUrl = extractFirstCastableUrl(req.url.orEmpty())
         if (extractedUrl.isBlank() || extractedUrl.length > MAX_CAST_URL_LEN || !isAllowedStreamOrWebUrl(extractedUrl)) {
-            return jsonResponse(
-                Response.Status.BAD_REQUEST,
+            respondJson(
+                HttpStatusCode.BadRequest,
                 mapOf("ok" to false, "error" to "未识别到有效的直播或视频链接（支持 http/https/rtsp/rtmp）")
             )
+            return
         }
 
         val cleanUa = sanitizeHeaderValue(req.userAgent.orEmpty(), MAX_HEADER_UA_LEN)
         val cleanReferer = sanitizeHeaderValue(req.referer.orEmpty(), MAX_HEADER_REF_LEN)
         if (cleanReferer.isNotEmpty() && !isHttpUrl(cleanReferer)) {
-            return jsonResponse(
-                Response.Status.BAD_REQUEST,
+            respondJson(
+                HttpStatusCode.BadRequest,
                 mapOf("ok" to false, "error" to "Referer 仅支持有效的 http/https 地址")
             )
+            return
         }
 
         val requestedEngine = parseEngineType(req.engine)
@@ -1000,7 +1281,7 @@ class LocalWebServer(
         )
 
         if (saveFavorite) {
-            runBlocking(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
                 repository.addOrUpdateCustomChannel(castChannel)
                 repository.updateConfig { cur ->
                     val nextFavs = if (castChannel.id in cur.favoriteChannelIds) {
@@ -1011,14 +1292,16 @@ class LocalWebServer(
                     cur.copy(favoriteChannelIds = nextFavs)
                 }
             }
+            broadcastEvent("channels_updated")
         }
 
         mainHandler.post {
             remoteListener.onRemoteCast(castChannel, saveFavorite)
         }
+        broadcastStatus()
 
-        return jsonResponse(
-            Response.Status.OK,
+        respondJson(
+            HttpStatusCode.OK,
             mapOf(
                 "ok" to true,
                 "mode" to if (saveFavorite) "saved_favorite" else "temporary",
@@ -1029,6 +1312,238 @@ class LocalWebServer(
                 "hasCustomHeaders" to (cleanUa.isNotEmpty() || cleanReferer.isNotEmpty())
             )
         )
+    }
+
+    private suspend fun ApplicationCall.handlePostRemote() {
+        val body = readUtf8BodyCapped()
+        if (body.isBlank()) {
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "指令不能为空"))
+            return
+        }
+        val req = runCatching { jsonCodec.decodeFromString(RemoteCommandRequest.serializer(), body) }.getOrNull()
+        if (req == null) {
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "JSON 格式错误"))
+            return
+        }
+
+        val command = (req.command ?: req.cmd).orEmpty().trim().uppercase(Locale.ROOT)
+        val channelId = req.channelId?.trim().orEmpty()
+        val outcome = dispatchRemoteCommand(command, channelId, req.value)
+        if (outcome.ok) {
+            broadcastStatus()
+            respondJson(HttpStatusCode.OK, mapOf("ok" to true, "command" to command))
+        } else {
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to outcome.error))
+        }
+    }
+
+    private data class CommandOutcome(val ok: Boolean, val error: String = "")
+
+    private fun dispatchRemoteCommand(command: String, channelId: String, numValue: Int?): CommandOutcome {
+        return when (command) {
+            "UP" -> { mainHandler.post { remoteListener.onRemoteUp() }; CommandOutcome(true) }
+            "DOWN" -> { mainHandler.post { remoteListener.onRemoteDown() }; CommandOutcome(true) }
+            "NEXT_SOURCE" -> { mainHandler.post { remoteListener.onRemoteNextSource() }; CommandOutcome(true) }
+            "RAW_MODE" -> { mainHandler.post { remoteListener.onRemoteToggleRawMode() }; CommandOutcome(true) }
+            "RELOAD" -> { mainHandler.post { remoteListener.onRemoteReload() }; CommandOutcome(true) }
+            "PLAY_PAUSE" -> { mainHandler.post { remoteListener.onRemoteTogglePlayPause() }; CommandOutcome(true) }
+            "MUTE" -> { mainHandler.post { remoteListener.onRemoteToggleMute() }; CommandOutcome(true) }
+            "CYCLE_RATIO" -> { mainHandler.post { remoteListener.onRemoteCycleResizeMode() }; CommandOutcome(true) }
+            "TOGGLE_DECODER" -> { mainHandler.post { remoteListener.onRemoteToggleDecoder() }; CommandOutcome(true) }
+            "RESET_HEALTH" -> { mainHandler.post { remoteListener.onRemoteResetSourceHealth() }; CommandOutcome(true) }
+            "SYNC_EPG" -> { mainHandler.post { remoteListener.onRemoteSyncEpg() }; CommandOutcome(true) }
+            "PIP" -> { mainHandler.post { remoteListener.onRemoteTogglePip() }; CommandOutcome(true) }
+            "SET_VOLUME" -> {
+                val pct = numValue?.coerceIn(0, 100) ?: return CommandOutcome(false, "缺少音量参数")
+                mainHandler.post { remoteListener.onRemoteSetVolume(pct) }
+                CommandOutcome(true)
+            }
+            "SET_BRIGHTNESS" -> {
+                val pct = numValue?.coerceIn(0, 100) ?: return CommandOutcome(false, "缺少亮度参数")
+                mainHandler.post { remoteListener.onRemoteSetBrightness(pct) }
+                CommandOutcome(true)
+            }
+            "SELECT_SOURCE" -> {
+                val idx = numValue?.coerceAtLeast(0) ?: return CommandOutcome(false, "缺少线路索引")
+                mainHandler.post { remoteListener.onRemoteSelectSource(idx) }
+                CommandOutcome(true)
+            }
+            "SET_SLEEP" -> {
+                val mins = numValue?.coerceIn(0, 240) ?: 0
+                mainHandler.post { remoteListener.onRemoteSetSleepTimer(mins) }
+                CommandOutcome(true)
+            }
+            "TOGGLE_FAVORITE" -> {
+                if (channelId.isBlank()) CommandOutcome(false, "无效遥控指令: $command")
+                else { mainHandler.post { remoteListener.onRemoteToggleFavorite(channelId) }; CommandOutcome(true) }
+            }
+            "PLAY_ID" -> {
+                if (channelId.isBlank()) CommandOutcome(false, "无效遥控指令: $command")
+                else { mainHandler.post { remoteListener.onRemotePlayChannel(channelId) }; CommandOutcome(true) }
+            }
+            "LAST_CHANNEL" -> { mainHandler.post { remoteListener.onRemoteLastChannel() }; CommandOutcome(true) }
+            "FAV_CURRENT" -> { mainHandler.post { remoteListener.onRemoteFavoriteCurrent() }; CommandOutcome(true) }
+            "TOGGLE_DRAWER" -> { mainHandler.post { remoteListener.onRemoteToggleDrawer() }; CommandOutcome(true) }
+            "OPEN_SOURCES" -> { mainHandler.post { remoteListener.onRemoteOpenSources() }; CommandOutcome(true) }
+            "TOGGLE_MANAGE" -> { mainHandler.post { remoteListener.onRemoteToggleManage() }; CommandOutcome(true) }
+            "VOL_UP" -> {
+                val step = (numValue ?: 1).coerceIn(1, 5)
+                mainHandler.post { remoteListener.onRemoteAdjustVolume(step) }
+                CommandOutcome(true)
+            }
+            "VOL_DOWN" -> {
+                val step = (numValue ?: 1).coerceIn(1, 5)
+                mainHandler.post { remoteListener.onRemoteAdjustVolume(-step) }
+                CommandOutcome(true)
+            }
+            "JUMP_NUMBER" -> {
+                val targetNum = numValue?.takeIf { it in 1..9999 }
+                    ?: return CommandOutcome(false, "缺少有效台号参数 (1-9999)")
+                mainHandler.post { remoteListener.onRemoteJumpNumber(targetNum) }
+                CommandOutcome(true)
+            }
+            "RECORD_TOGGLE" -> { mainHandler.post { remoteListener.onRemoteToggleRecord() }; CommandOutcome(true) }
+            "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT", "OK", "BACK", "MENU" -> {
+                mainHandler.post { remoteListener.onRemoteKey(command) }
+                CommandOutcome(true)
+            }
+            else -> CommandOutcome(false, "无效遥控指令: $command")
+        }
+    }
+
+    private suspend fun ApplicationCall.handleGetRecordings() {
+        val status = runCatching { remoteListener.getStatusSnapshot() }.getOrDefault(PlayerStatusSnapshot())
+        val items = runCatching { remoteListener.getRecordingsSnapshot() }.getOrDefault(emptyList())
+        respondJson(
+            HttpStatusCode.OK,
+            mapOf(
+                "ok" to true,
+                "isRecording" to status.isRecording,
+                "recordingChannelName" to status.recordingChannelName,
+                "recordingDurationSec" to status.recordingDurationSec,
+                "recordingBytes" to status.recordingBytes,
+                "recordings" to items
+            )
+        )
+    }
+
+    private suspend fun ApplicationCall.handlePostRecordStart() {
+        val body = readUtf8BodyCapped()
+        val req = if (body.isNotBlank()) {
+            runCatching { jsonCodec.decodeFromString(RecordStartRequest.serializer(), body) }.getOrNull()
+        } else null
+        val channelId = req?.channelId?.trim().orEmpty()
+        val durationMinutes = (req?.durationMinutes ?: 0).coerceIn(0, 720)
+        val started = runCatching { remoteListener.onRemoteStartRecord(channelId, durationMinutes) }.getOrDefault(false)
+        if (started) {
+            broadcastEvent("recordings_updated")
+            broadcastStatus()
+        }
+        respondJson(
+            if (started) HttpStatusCode.OK else HttpStatusCode.Conflict,
+            mapOf("ok" to started, "channelId" to channelId, "durationMinutes" to durationMinutes)
+        )
+    }
+
+    private suspend fun ApplicationCall.handlePostRecordStop() {
+        val stopped = runCatching { remoteListener.onRemoteStopRecord() }.getOrDefault(false)
+        if (stopped) {
+            broadcastEvent("recordings_updated")
+            broadcastStatus()
+        }
+        respondJson(HttpStatusCode.OK, mapOf("ok" to stopped))
+    }
+
+    private suspend fun ApplicationCall.handlePostRecordDelete() {
+        val body = readUtf8BodyCapped()
+        val req = runCatching { jsonCodec.decodeFromString(RecordDeleteRequest.serializer(), body) }.getOrNull()
+        val recId = req?.id?.trim().orEmpty()
+        if (recId.isBlank()) {
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "缺少录像 ID"))
+            return
+        }
+        val deleted = runCatching { remoteListener.onRemoteDeleteRecording(recId) }.getOrDefault(false)
+        if (deleted) broadcastEvent("recordings_updated")
+        respondJson(HttpStatusCode.OK, mapOf("ok" to deleted, "id" to recId))
+    }
+
+    private suspend fun ApplicationCall.handlePostRecordExportMp4() {
+        val body = readUtf8BodyCapped()
+        val req = runCatching { jsonCodec.decodeFromString(RecordExportMp4Request.serializer(), body) }.getOrNull()
+        val recId = req?.id?.trim().orEmpty()
+        if (recId.isBlank()) {
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "缺少录像 ID"))
+            return
+        }
+        val replaceOrig = req?.replaceOriginal ?: false
+        val started = runCatching { remoteListener.onRemoteExportRecordingMp4(recId, replaceOrig) }.getOrDefault(false)
+        if (started) broadcastEvent("recordings_updated")
+        respondJson(
+            if (started) HttpStatusCode.OK else HttpStatusCode.Conflict,
+            mapOf("ok" to started, "id" to recId, "replaceOriginal" to replaceOrig)
+        )
+    }
+
+    private suspend fun ApplicationCall.handleGetDvrSettings() {
+        val settings = runCatching { remoteListener.getDvrSettingsSnapshot() }.getOrDefault(emptyMap())
+        respondJson(HttpStatusCode.OK, mapOf("ok" to true, "settings" to settings))
+    }
+
+    private suspend fun ApplicationCall.handlePostDvrSettings() {
+        val body = readUtf8BodyCapped()
+        val req = runCatching { jsonCodec.decodeFromString(DvrSettingsUpdateRequest.serializer(), body) }.getOrNull()
+        if (req == null) {
+            respondJson(HttpStatusCode.BadRequest, mapOf("ok" to false, "error" to "JSON 格式错误"))
+            return
+        }
+        val ok = runCatching {
+            remoteListener.onRemoteUpdateDvrSettings(
+                format = req.format,
+                keepOriginal = req.keepOriginalAfterRemux,
+                qualityPolicy = req.qualityPolicy,
+                reconnectPolicy = req.reconnectPolicy,
+                minFreeSpaceMb = req.minFreeSpaceMb
+            )
+        }.getOrDefault(false)
+        val updated = runCatching { remoteListener.getDvrSettingsSnapshot() }.getOrDefault(emptyMap())
+        respondJson(HttpStatusCode.OK, mapOf("ok" to ok, "settings" to updated))
+    }
+
+    private suspend fun ApplicationCall.readUtf8BodyCapped(): String {
+        val channel = receiveChannel()
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(4096)
+        var total = 0
+        while (total < MAX_BODY_BYTES) {
+            val read = channel.readAvailable(buffer, 0, minOf(buffer.size, MAX_BODY_BYTES - total))
+            if (read <= 0) break
+            out.write(buffer, 0, read)
+            total += read
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
+    }
+
+    private suspend fun ApplicationCall.respondJson(status: HttpStatusCode, body: Any) {
+        response.header(HttpHeaders.CacheControl, "no-store")
+        respondText(
+            text = JsonCodec.toJsonString(body),
+            contentType = ContentType.Application.Json.withCharset(Charsets.UTF_8),
+            status = status
+        )
+    }
+
+    private fun isTrustedLanOrigin(origin: String): Boolean {
+        return runCatching {
+            val uri = URI(origin)
+            val scheme = uri.scheme?.lowercase(Locale.ROOT)
+            if (scheme != "http" && scheme != "https") return false
+            val originHost = uri.host?.lowercase(Locale.ROOT).orEmpty()
+            originHost == "localhost" ||
+                originHost == "127.0.0.1" ||
+                originHost.startsWith("192.168.") ||
+                originHost.startsWith("10.") ||
+                originHost.startsWith("172.")
+        }.getOrDefault(false)
     }
 
     private fun extractFirstCastableUrl(raw: String): String {
@@ -1052,339 +1567,6 @@ class LocalWebServer(
             if (sb.length >= maxLen) break
         }
         return sb.toString().trim()
-    }
-
-    private fun handlePostRemote(session: IHTTPSession): Response {
-        val body = readUtf8Body(session)
-        if (body.isBlank()) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "指令不能为空"))
-        }
-        val req = runCatching { jsonCodec.decodeFromString(RemoteCommandRequest.serializer(), body) }.getOrNull()
-            ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "JSON 格式错误"))
-
-        val command = (req.command ?: req.cmd).orEmpty().trim().uppercase(Locale.ROOT)
-        val channelId = req.channelId?.trim().orEmpty()
-        val numValue = req.value
-
-        val valid = when (command) {
-            "UP" -> {
-                mainHandler.post { remoteListener.onRemoteUp() }
-                true
-            }
-            "DOWN" -> {
-                mainHandler.post { remoteListener.onRemoteDown() }
-                true
-            }
-            "NEXT_SOURCE" -> {
-                mainHandler.post { remoteListener.onRemoteNextSource() }
-                true
-            }
-            "RAW_MODE" -> {
-                mainHandler.post { remoteListener.onRemoteToggleRawMode() }
-                true
-            }
-            "RELOAD" -> {
-                mainHandler.post { remoteListener.onRemoteReload() }
-                true
-            }
-            "PLAY_PAUSE" -> {
-                mainHandler.post { remoteListener.onRemoteTogglePlayPause() }
-                true
-            }
-            "MUTE" -> {
-                mainHandler.post { remoteListener.onRemoteToggleMute() }
-                true
-            }
-            "CYCLE_RATIO" -> {
-                mainHandler.post { remoteListener.onRemoteCycleResizeMode() }
-                true
-            }
-            "TOGGLE_DECODER" -> {
-                mainHandler.post { remoteListener.onRemoteToggleDecoder() }
-                true
-            }
-            "RESET_HEALTH" -> {
-                mainHandler.post { remoteListener.onRemoteResetSourceHealth() }
-                true
-            }
-            "SYNC_EPG" -> {
-                mainHandler.post { remoteListener.onRemoteSyncEpg() }
-                true
-            }
-            "PIP" -> {
-                mainHandler.post { remoteListener.onRemoteTogglePip() }
-                true
-            }
-            "SET_VOLUME" -> {
-                val pct = numValue?.coerceIn(0, 100) ?: return jsonResponse(
-                    Response.Status.BAD_REQUEST,
-                    mapOf("ok" to false, "error" to "缺少音量参数")
-                )
-                mainHandler.post { remoteListener.onRemoteSetVolume(pct) }
-                true
-            }
-            "SET_BRIGHTNESS" -> {
-                val pct = numValue?.coerceIn(0, 100) ?: return jsonResponse(
-                    Response.Status.BAD_REQUEST,
-                    mapOf("ok" to false, "error" to "缺少亮度参数")
-                )
-                mainHandler.post { remoteListener.onRemoteSetBrightness(pct) }
-                true
-            }
-            "SELECT_SOURCE" -> {
-                val idx = numValue?.coerceAtLeast(0) ?: return jsonResponse(
-                    Response.Status.BAD_REQUEST,
-                    mapOf("ok" to false, "error" to "缺少线路索引")
-                )
-                mainHandler.post { remoteListener.onRemoteSelectSource(idx) }
-                true
-            }
-            "SET_SLEEP" -> {
-                val mins = numValue?.coerceIn(0, 240) ?: 0
-                mainHandler.post { remoteListener.onRemoteSetSleepTimer(mins) }
-                true
-            }
-            "TOGGLE_FAVORITE" -> {
-                if (channelId.isBlank()) {
-                    false
-                } else {
-                    mainHandler.post { remoteListener.onRemoteToggleFavorite(channelId) }
-                    true
-                }
-            }
-            "PLAY_ID" -> {
-                if (channelId.isBlank()) {
-                    false
-                } else {
-                    mainHandler.post { remoteListener.onRemotePlayChannel(channelId) }
-                    true
-                }
-            }
-            "LAST_CHANNEL" -> {
-                mainHandler.post { remoteListener.onRemoteLastChannel() }
-                true
-            }
-            "FAV_CURRENT" -> {
-                mainHandler.post { remoteListener.onRemoteFavoriteCurrent() }
-                true
-            }
-            "TOGGLE_DRAWER" -> {
-                mainHandler.post { remoteListener.onRemoteToggleDrawer() }
-                true
-            }
-            "OPEN_SOURCES" -> {
-                mainHandler.post { remoteListener.onRemoteOpenSources() }
-                true
-            }
-            "TOGGLE_MANAGE" -> {
-                mainHandler.post { remoteListener.onRemoteToggleManage() }
-                true
-            }
-            "VOL_UP" -> {
-                val step = (numValue ?: 1).coerceIn(1, 5)
-                mainHandler.post { remoteListener.onRemoteAdjustVolume(step) }
-                true
-            }
-            "VOL_DOWN" -> {
-                val step = (numValue ?: 1).coerceIn(1, 5)
-                mainHandler.post { remoteListener.onRemoteAdjustVolume(-step) }
-                true
-            }
-            "JUMP_NUMBER" -> {
-                val targetNum = numValue?.takeIf { it in 1..9999 } ?: return jsonResponse(
-                    Response.Status.BAD_REQUEST,
-                    mapOf("ok" to false, "error" to "缺少有效台号参数 (1-9999)")
-                )
-                mainHandler.post { remoteListener.onRemoteJumpNumber(targetNum) }
-                true
-            }
-            "RECORD_TOGGLE" -> {
-                mainHandler.post { remoteListener.onRemoteToggleRecord() }
-                true
-            }
-            "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT", "OK", "BACK", "MENU" -> {
-                mainHandler.post { remoteListener.onRemoteKey(command) }
-                true
-            }
-            else -> false
-        }
-
-        return if (valid) {
-            jsonResponse(Response.Status.OK, mapOf("ok" to true, "command" to command))
-        } else {
-            jsonResponse(
-                Response.Status.BAD_REQUEST,
-                mapOf("ok" to false, "error" to "无效遥控指令: $command")
-            )
-        }
-    }
-
-    private fun handleGetRecordings(): Response {
-        val status = runCatching { remoteListener.getStatusSnapshot() }.getOrDefault(PlayerStatusSnapshot())
-        val items = runCatching { remoteListener.getRecordingsSnapshot() }.getOrDefault(emptyList())
-        return jsonResponse(
-            Response.Status.OK,
-            mapOf(
-                "ok" to true,
-                "isRecording" to status.isRecording,
-                "recordingChannelName" to status.recordingChannelName,
-                "recordingDurationSec" to status.recordingDurationSec,
-                "recordingBytes" to status.recordingBytes,
-                "recordings" to items
-            )
-        )
-    }
-
-    private fun handlePostRecordStart(session: IHTTPSession): Response {
-        val body = readUtf8Body(session)
-        val req = if (body.isNotBlank()) {
-            runCatching { jsonCodec.decodeFromString(RecordStartRequest.serializer(), body) }.getOrNull()
-        } else null
-        val channelId = req?.channelId?.trim().orEmpty()
-        val durationMinutes = (req?.durationMinutes ?: 0).coerceIn(0, 720)
-        val started = runCatching { remoteListener.onRemoteStartRecord(channelId, durationMinutes) }.getOrDefault(false)
-        return jsonResponse(
-            if (started) Response.Status.OK else Response.Status.CONFLICT,
-            mapOf("ok" to started, "channelId" to channelId, "durationMinutes" to durationMinutes)
-        )
-    }
-
-    private fun handlePostRecordStop(): Response {
-        val stopped = runCatching { remoteListener.onRemoteStopRecord() }.getOrDefault(false)
-        return jsonResponse(Response.Status.OK, mapOf("ok" to stopped))
-    }
-
-    private fun handlePostRecordDelete(session: IHTTPSession): Response {
-        val body = readUtf8Body(session)
-        val req = runCatching { jsonCodec.decodeFromString(RecordDeleteRequest.serializer(), body) }.getOrNull()
-        val recId = req?.id?.trim().orEmpty()
-        if (recId.isBlank()) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "缺少录像 ID"))
-        }
-        val deleted = runCatching { remoteListener.onRemoteDeleteRecording(recId) }.getOrDefault(false)
-        return jsonResponse(Response.Status.OK, mapOf("ok" to deleted, "id" to recId))
-    }
-
-    private fun handlePostRecordExportMp4(session: IHTTPSession): Response {
-        val body = readUtf8Body(session)
-        val req = runCatching { jsonCodec.decodeFromString(RecordExportMp4Request.serializer(), body) }.getOrNull()
-        val recId = req?.id?.trim().orEmpty()
-        if (recId.isBlank()) {
-            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "缺少录像 ID"))
-        }
-        val replaceOrig = req?.replaceOriginal ?: false
-        val started = runCatching { remoteListener.onRemoteExportRecordingMp4(recId, replaceOrig) }.getOrDefault(false)
-        return jsonResponse(
-            if (started) Response.Status.OK else Response.Status.CONFLICT,
-            mapOf("ok" to started, "id" to recId, "replaceOriginal" to replaceOrig)
-        )
-    }
-
-    private fun handleGetDvrSettings(): Response {
-        val settings = runCatching { remoteListener.getDvrSettingsSnapshot() }.getOrDefault(emptyMap())
-        return jsonResponse(Response.Status.OK, mapOf("ok" to true, "settings" to settings))
-    }
-
-    private fun handlePostDvrSettings(session: IHTTPSession): Response {
-        val body = readUtf8Body(session)
-        val req = runCatching { jsonCodec.decodeFromString(DvrSettingsUpdateRequest.serializer(), body) }.getOrNull()
-            ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "JSON 格式错误"))
-        val ok = runCatching {
-            remoteListener.onRemoteUpdateDvrSettings(
-                format = req.format,
-                keepOriginal = req.keepOriginalAfterRemux,
-                qualityPolicy = req.qualityPolicy,
-                reconnectPolicy = req.reconnectPolicy,
-                minFreeSpaceMb = req.minFreeSpaceMb
-            )
-        }.getOrDefault(false)
-        val updated = runCatching { remoteListener.getDvrSettingsSnapshot() }.getOrDefault(emptyMap())
-        return jsonResponse(Response.Status.OK, mapOf("ok" to ok, "settings" to updated))
-    }
-
-    private fun readJsonBody(session: IHTTPSession): String {
-        val files = HashMap<String, String>()
-        session.parseBody(files)
-        val postData = files["postData"].orEmpty()
-        if (postData.isNotEmpty()) {
-            val candidate = if (postData.length in 1..1024 && !postData.trimStart().startsWith("{")) {
-                runCatching { File(postData) }.getOrNull()
-            } else null
-            if (candidate != null && candidate.exists() && candidate.isFile) {
-                return candidate.readText(Charsets.UTF_8)
-            }
-            return postData
-        }
-        return readUtf8Body(session)
-    }
-
-    private fun readUtf8Body(session: IHTTPSession): String {
-        val contentLengthHeader = session.headers["content-length"]?.toIntOrNull()
-        val isChunked = session.headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
-        val inputStream = session.inputStream ?: return ""
-
-        if (contentLengthHeader != null && contentLengthHeader > 0) {
-            val cappedLength = contentLengthHeader.coerceAtMost(MAX_BODY_BYTES)
-            val buffer = ByteArray(cappedLength)
-            var totalRead = 0
-            while (totalRead < cappedLength) {
-                val read = inputStream.read(buffer, totalRead, cappedLength - totalRead)
-                if (read == -1) break
-                totalRead += read
-            }
-            return String(buffer, 0, totalRead, Charsets.UTF_8)
-        }
-
-        if (isChunked) {
-            val out = ByteArrayOutputStream()
-            val chunk = ByteArray(4096)
-            var total = 0
-            while (total < MAX_BODY_BYTES) {
-                val read = inputStream.read(chunk)
-                if (read <= 0) break
-                val toWrite = minOf(read, MAX_BODY_BYTES - total)
-                out.write(chunk, 0, toWrite)
-                total += toWrite
-            }
-            return String(out.toByteArray(), Charsets.UTF_8)
-        }
-
-        return ""
-    }
-
-    private fun jsonResponse(status: Response.Status, body: Any): Response {
-        return newFixedLengthResponse(status, "application/json; charset=utf-8", JsonCodec.toJsonString(body)).apply {
-            addHeader("Cache-Control", "no-store")
-        }
-    }
-
-    private fun applySecurityAndCorsHeaders(session: IHTTPSession, response: Response): Response {
-        response.addHeader("X-Content-Type-Options", "nosniff")
-        response.addHeader("Referrer-Policy", "no-referrer")
-        val origin = session.headers["origin"]?.trim()
-        if (!origin.isNullOrBlank() && isTrustedLanOrigin(origin, session.headers["host"])) {
-            response.addHeader("Access-Control-Allow-Origin", origin)
-            response.addHeader("Vary", "Origin")
-            response.addHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-            response.addHeader("Access-Control-Allow-Headers", "Content-Type, Accept")
-        }
-        return response
-    }
-
-    private fun isTrustedLanOrigin(origin: String, hostHeader: String?): Boolean {
-        return runCatching {
-            val uri = URI(origin)
-            val scheme = uri.scheme?.lowercase(Locale.ROOT)
-            if (scheme != "http" && scheme != "https") return false
-            val originHost = uri.host?.lowercase(Locale.ROOT).orEmpty()
-            if (originHost.isBlank()) return false
-            val reqHost = hostHeader?.substringBefore(':')?.lowercase(Locale.ROOT).orEmpty()
-            if (reqHost.isNotBlank() && originHost == reqHost) return true
-            originHost == "localhost" ||
-                originHost == "127.0.0.1" ||
-                originHost.startsWith("192.168.") ||
-                originHost.startsWith("10.")
-        }.getOrDefault(false)
     }
 
     private fun isHttpUrl(raw: String): Boolean {
@@ -1507,42 +1689,6 @@ class LocalWebServer(
         val favorites: List<String>? = null
     )
 
-    private class AppCacheTempFileManagerFactory(private val tempRoot: File) : TempFileManagerFactory {
-        override fun create(): TempFileManager = AppCacheTempFileManager(tempRoot)
-    }
-
-    private class AppCacheTempFileManager(private val tempRoot: File) : TempFileManager {
-        private val tempFiles = mutableListOf<TempFile>()
-
-        override fun clear() {
-            tempFiles.forEach { runCatching { it.delete() } }
-            tempFiles.clear()
-        }
-
-        override fun createTempFile(filenameHint: String?): TempFile {
-            if (!tempRoot.exists()) tempRoot.mkdirs()
-            val file = File.createTempFile("tivi_upload_", ".tmp", tempRoot)
-            val tempFile = AppCacheTempFile(file)
-            tempFiles.add(tempFile)
-            return tempFile
-        }
-    }
-
-    private class AppCacheTempFile(private val file: File) : TempFile {
-        private val out = FileOutputStream(file)
-
-        override fun delete() {
-            runCatching { out.close() }
-            if (!file.delete() && file.exists()) {
-                file.deleteOnExit()
-            }
-        }
-
-        override fun getName(): String = file.absolutePath
-
-        override fun open(): OutputStream = out
-    }
-
     @Serializable
     private data class ScriptPayload(
         val id: String? = null,
@@ -1625,6 +1771,7 @@ class LocalWebServer(
     companion object {
         const val DEFAULT_PORT = 8080
         const val CAST_GROUP_NAME = "我的投屏"
+        const val SERVER_ENGINE_LABEL = "ktor-cio/3.6.3"
         private const val MAX_PORT_ATTEMPTS = 25
         private const val MAX_BODY_BYTES = 10 * 1024 * 1024
         private const val MAX_BATCH_DELETE = 500
@@ -1633,6 +1780,7 @@ class LocalWebServer(
         private const val MAX_HEADER_UA_LEN = 512
         private const val MAX_HEADER_REF_LEN = 1024
         private const val CLIENT_ACTIVE_WINDOW_MS = 12_000L
+        private const val WS_STATUS_PUSH_INTERVAL_MS = 1_500L
         private const val WEB_ASSET_PATH = "web/index.html"
         private val CAST_URL_EXTRACT_REGEX = Regex("""(?:https?|rtsp|rtmp)://[^\s<>"'，。；！？）】》]+""", RegexOption.IGNORE_CASE)
 
@@ -1642,7 +1790,7 @@ class LocalWebServer(
             remoteListener: RemoteControlListener,
             preferredPort: Int = DEFAULT_PORT
         ): LocalWebServer {
-            var lastException: IOException? = null
+            var lastException: Throwable? = null
             for (offset in 0 until MAX_PORT_ATTEMPTS) {
                 val candidatePort = preferredPort + offset
                 val server = LocalWebServer(context, repository, remoteListener, candidatePort)
@@ -1657,7 +1805,8 @@ class LocalWebServer(
                     runCatching { server.stop() }
                 }
             }
-            throw lastException ?: IOException("Unable to bind LocalWebServer starting at port $preferredPort")
+            throw (lastException as? IOException)
+                ?: IOException("Unable to bind LocalWebServer starting at port $preferredPort", lastException)
         }
     }
 }

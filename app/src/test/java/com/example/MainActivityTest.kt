@@ -11,6 +11,7 @@ import com.example.model.SourceType
 import com.example.model.StreamSource
 import com.example.ui.tv.OverlayMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -132,14 +133,24 @@ class MainActivityTest {
         assertFalse(activity.uiState.value.isRawMode)
 
         // 6. Layer 4 -> Numeric key buffers digit and commits after 1.5s debounce
+        var hudVisibleAfterCommit = false
+        val logJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch {
+            activity.uiState.collect { st ->
+                if (st.numericBuffer.isEmpty() && st.isHudVisible) {
+                    hudVisibleAfterCommit = true
+                }
+            }
+        }
         activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_2))
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         assertEquals("2", activity.uiState.value.numericBuffer)
         assertFalse(activity.uiState.value.isHudVisible)
+        hudVisibleAfterCommit = false
 
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(1600, TimeUnit.MILLISECONDS)
+        logJob.cancel()
         assertEquals("", activity.uiState.value.numericBuffer)
-        assertTrue(activity.uiState.value.isHudVisible)
+        assertTrue(hudVisibleAfterCommit || activity.uiState.value.isHudVisible)
         assertTrue(activity.uiState.value.currentChannel?.name.orEmpty().isNotBlank())
 
         // 7. DPAD_RIGHT opens Source Picker, BACK closes

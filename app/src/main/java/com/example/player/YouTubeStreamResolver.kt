@@ -627,7 +627,7 @@ class YouTubeStreamResolver(
             .build()
         probeClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return@use null
-            val text = response.body?.string().orEmpty()
+            val text = response.body.string()
             extractVisitorDataFromVisitorIdResponse(text)?.also { vd ->
                 cachedVisitorData = vd
                 visitorDataExpiresAtMs = System.currentTimeMillis() + VISITOR_DATA_TTL_MS
@@ -645,7 +645,7 @@ class YouTubeStreamResolver(
             .build()
         httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return@use null
-            val text = response.body?.string().orEmpty()
+            val text = response.body.string()
             if (text.isBlank()) return@use null
             val json = JSONObject(text)
             val title = cleanTitle(json.optString("title"))
@@ -874,7 +874,7 @@ class YouTubeStreamResolver(
                 return@use fetchHtmlBounded(url, forceConsentCookie = true, useDesktopUa = useDesktopUa)
             }
             if (!response.isSuccessful) return@use null
-            val body = response.body ?: return@use null
+            val body = response.body
             val source = body.source()
             // Salvage already-buffered HTML chunks if a large 2-3MB YouTube response hits readTimeout mid-stream
             val out = okio.Buffer()
@@ -900,7 +900,7 @@ class YouTubeStreamResolver(
             .build()
         httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return@use null
-            val body = response.body ?: return@use null
+            val body = response.body
             val source = body.source()
             source.request(MAX_RSS_BYTES)
             val byteCount = minOf(source.buffer.size, MAX_RSS_BYTES)
@@ -1026,7 +1026,7 @@ class YouTubeStreamResolver(
                         val pair = resp.adaptivePair
                         val preferAdaptive = pair != null && !preferLive &&
                             (pair.videoHeight > 360 || resp.fallbackMuxedUrl.isNullOrBlank())
-                        if (winner == null && preferAdaptive && pair != null) {
+                        if (winner == null && preferAdaptive) {
                             val (videoOutcome, audioOutcome) = coroutineScope {
                                 val vJob = async(Dispatchers.IO) { probeStream(pair.videoUrl, streamHeaders, isHls = false) }
                                 val aJob = async(Dispatchers.IO) { probeStream(pair.audioUrl, streamHeaders, isHls = false) }
@@ -1181,7 +1181,7 @@ class YouTubeStreamResolver(
             if (code == 403 || code == 404 || code == 410 || code == 451) return ProbeOutcome.INVALID
             if (code !in 200..299) return ProbeOutcome.TRANSIENT_ERROR
             val contentType = response.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
-            val body = response.body ?: return ProbeOutcome.INVALID
+            val body = response.body
             val source = body.source()
             source.request(64)
             val headBytes = minOf(source.buffer.size, 64L)
@@ -1283,7 +1283,7 @@ class YouTubeStreamResolver(
             if (!response.isSuccessful) {
                 return@use SingleClientResponse()
             }
-            val text = response.body?.string().orEmpty()
+            val text = response.body.string()
             if (text.isBlank()) return@use SingleClientResponse()
 
             val candidateStream = extractBestStreamUrlFromInnerTubeJson(text, preferLive, maxHeight)

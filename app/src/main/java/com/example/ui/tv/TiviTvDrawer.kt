@@ -3,7 +3,6 @@ package com.example.ui.tv
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -29,12 +29,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -43,7 +43,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +65,7 @@ fun TiviTvDrawer(
     actions: TiviActions,
     modifier: Modifier = Modifier
 ) {
+    val drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp)
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -75,35 +75,36 @@ fun TiviTvDrawer(
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .widthIn(min = 320.dp, max = 560.dp)
-                .fillMaxWidth(0.68f)
-                .clip(RoundedCornerShape(topEnd = 22.dp, bottomEnd = 22.dp))
-                .background(TiviColors.GlassPanel)
-                .border(0.75.dp, TiviColors.GlassStroke, RoundedCornerShape(topEnd = 22.dp, bottomEnd = 22.dp))
+                .widthIn(min = 340.dp, max = 600.dp)
+                .fillMaxWidth(0.70f)
+                .liquidGlass(shape = drawerShape, tier = GlassTier.Sheet)
                 .clickable(enabled = false) {}
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .safeDrawingPadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
                 .testTag("channel_drawer_panel")
         ) {
-            // Header + Search + Mode Toggle
+            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "频道目录",
-                    fontSize = 16.sp,
+                    text = "频道",
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White
+                    letterSpacing = (-0.4).sp,
+                    color = TiviColors.TextPrimary
                 )
-                TinyBadge("${state.totalChannels}", TiviColors.AccentBlue.copy(alpha = 0.28f), TiviColors.AccentBlueSoft)
+                TinyBadge("${state.totalChannels}", TiviColors.GlassCardElevated, TiviColors.TextSecondary)
                 Spacer(modifier = Modifier.weight(1f))
                 GlassActionButton(
                     onClick = actions::onToggleCardMode,
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("drawer_view_mode_button"),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(0.dp)
                 ) {
                     Icon(
                         imageVector = if (state.isCardMode) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
@@ -116,7 +117,8 @@ fun TiviTvDrawer(
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("drawer_close_button"),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(0.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -126,25 +128,24 @@ fun TiviTvDrawer(
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Compact Search Field
+            // Recessed Apple pill search bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(42.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(TiviColors.GlassModule)
-                    .border(0.75.dp, TiviColors.GlassStroke, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 10.dp),
+                    .height(44.dp)
+                    .clip(CircleShape)
+                    .background(TiviColors.GlassRecessed)
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = "搜索",
                     tint = TiviColors.TextMuted,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(18.dp)
                 )
                 BasicTextField(
                     value = state.searchQuery,
@@ -152,8 +153,8 @@ fun TiviTvDrawer(
                     singleLine = true,
                     textStyle = TextStyle(
                         fontFamily = TiviInterFamily,
-                        fontSize = 13.sp,
-                        color = Color.White
+                        fontSize = 13.5.sp,
+                        color = TiviColors.TextPrimary
                     ),
                     cursorBrush = SolidColor(TiviColors.AccentBlueSoft),
                     modifier = Modifier
@@ -161,7 +162,7 @@ fun TiviTvDrawer(
                         .testTag("drawer_search_input"),
                     decorationBox = { inner ->
                         if (state.searchQuery.isEmpty()) {
-                            Text("搜索频道名称或分组…", fontSize = 12.5.sp, color = TiviColors.TextMuted)
+                            Text("搜索频道名称或分组…", fontSize = 13.sp, color = TiviColors.TextMuted)
                         }
                         inner()
                     }
@@ -171,26 +172,27 @@ fun TiviTvDrawer(
                         onClick = { actions.onSearchQueryChanged("") },
                         modifier = Modifier.size(48.dp),
                         containerColor = Color.Transparent,
-                        borderColor = Color.Transparent
+                        borderColor = Color.Transparent,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(0.dp)
                     ) {
-                        Icon(Icons.Rounded.Close, "清空搜索", modifier = Modifier.size(14.dp))
+                        Icon(Icons.Rounded.Close, "清空搜索", modifier = Modifier.size(15.dp))
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // Two-Pane TV Browser: Groups + Channels
+            // Two-Pane Browser: Sidebar Groups + Channels
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Groups column
                 LazyColumn(
                     modifier = Modifier
-                        .width(126.dp)
+                        .width(136.dp)
                         .fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     contentPadding = PaddingValues(vertical = 2.dp)
@@ -202,57 +204,64 @@ fun TiviTvDrawer(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("drawer_group_$idx"),
-                            shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
+                            shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
                             colors = ClickableSurfaceDefaults.colors(
-                                containerColor = if (selected) TiviColors.AccentBlue.copy(alpha = 0.36f) else TiviColors.GlassModule.copy(alpha = 0.55f),
-                                focusedContainerColor = Color.White,
-                                contentColor = Color.White,
+                                containerColor = if (selected) TiviColors.AccentBlue.copy(alpha = 0.28f) else Color.Transparent,
+                                focusedContainerColor = TiviColors.FocusSurface,
+                                contentColor = if (selected) TiviColors.TextPrimary else TiviColors.TextSecondary,
                                 focusedContentColor = TiviColors.TextOnFocus
                             ),
                             border = ClickableSurfaceDefaults.border(
-                                border = Border(
-                                    BorderStroke(
-                                        0.75.dp,
-                                        if (selected) TiviColors.AccentBlueSoft.copy(alpha = 0.7f) else Color.Transparent
-                                    )
-                                ),
-                                focusedBorder = Border(BorderStroke(1.5.dp, Color.White))
+                                border = if (selected) {
+                                    Border(BorderStroke(0.6.dp, TiviColors.AccentBlueSoft.copy(alpha = 0.45f)))
+                                } else Border.None,
+                                focusedBorder = Border(BorderStroke(1.dp, TiviColors.GlassStrokeFocused))
                             ),
-                            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f)
+                            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.025f)
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 9.dp, vertical = 10.dp),
+                                    .padding(horizontal = 11.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = group.name,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
                                     text = group.count.toString(),
-                                    fontSize = 10.sp,
-                                    color = TiviColors.TextMuted
+                                    style = TextStyle(
+                                        fontFamily = TiviInterFamily,
+                                        fontSize = 11.sp,
+                                        fontFeatureSettings = TABULAR_NUMS,
+                                        color = TiviColors.TextMuted
+                                    )
                                 )
                             }
                         }
                     }
                 }
 
-                // Channels Pane
+                Box(
+                    modifier = Modifier
+                        .width(0.65.dp)
+                        .fillMaxHeight()
+                        .background(TiviColors.GlassDivider)
+                )
+
                 if (state.isCardMode) {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 152.dp),
+                        columns = GridCells.Adaptive(minSize = 160.dp),
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(vertical = 2.dp)
                     ) {
                         items(state.drawerChannels, key = { it.channel.id }) { item ->
@@ -271,7 +280,7 @@ fun TiviTvDrawer(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                         contentPadding = PaddingValues(vertical = 2.dp)
                     ) {
                         items(state.drawerChannels, key = { it.channel.id }) { item ->
@@ -303,7 +312,7 @@ private fun ChannelCardTile(
 ) {
     val logo = remember(item.channel.id, item.channel.name, item.channel.group) {
         ChannelLogoDrawable(ChannelLogoDrawable.resolveSpec(item.channel.name, item.channel.group))
-            .toBitmap(width = 72, height = 72)
+            .toBitmap(width = 76, height = 76)
             .asImageBitmap()
     }
     Surface(
@@ -311,38 +320,41 @@ private fun ChannelCardTile(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("channel_card_${item.channel.id}"),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(16.dp)),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (isPlaying) TiviColors.AccentBlue.copy(alpha = 0.28f) else TiviColors.GlassCard,
-            focusedContainerColor = Color.White,
-            contentColor = Color.White,
+            containerColor = if (isPlaying) TiviColors.AccentBlue.copy(alpha = 0.24f) else TiviColors.GlassCard,
+            focusedContainerColor = TiviColors.FocusSurface,
+            contentColor = TiviColors.TextPrimary,
             focusedContentColor = TiviColors.TextOnFocus
         ),
         border = ClickableSurfaceDefaults.border(
             border = Border(
                 BorderStroke(
-                    0.8.dp,
-                    if (isPlaying) TiviColors.AccentBlueSoft else TiviColors.GlassStroke
+                    0.65.dp,
+                    if (isPlaying) TiviColors.AccentBlueSoft.copy(alpha = 0.6f) else TiviColors.GlassStroke
                 )
             ),
-            focusedBorder = Border(BorderStroke(1.5.dp, Color.White))
+            focusedBorder = Border(BorderStroke(1.dp, TiviColors.GlassStrokeFocused))
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f)
     ) {
-        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Image(
                     bitmap = logo,
                     contentDescription = item.channel.name,
                     modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         if (isPlaying) {
                             Box(
                                 modifier = Modifier
@@ -352,9 +364,13 @@ private fun ChannelCardTile(
                             )
                         }
                         Text(
-                            text = "${item.globalNumber.toString().padStart(2, '0')} · ${item.channel.sources.size}线",
-                            fontSize = 9.5.sp,
-                            color = TiviColors.AccentBlueSoft,
+                            text = "${item.globalNumber.toString().padStart(2, '0')} · ${item.channel.sources.size} 线",
+                            style = TextStyle(
+                                fontFamily = TiviInterFamily,
+                                fontSize = 10.5.sp,
+                                color = TiviColors.AccentBlueSoft,
+                                fontFeatureSettings = TABULAR_NUMS
+                            ),
                             maxLines = 1
                         )
                         if (isFavorite) {
@@ -368,8 +384,8 @@ private fun ChannelCardTile(
                     }
                     Text(
                         text = item.channel.name,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -378,15 +394,17 @@ private fun ChannelCardTile(
                     onClick = onMore,
                     modifier = Modifier.size(48.dp),
                     containerColor = Color.Transparent,
-                    borderColor = Color.Transparent
+                    borderColor = Color.Transparent,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(0.dp)
                 ) {
-                    Icon(Icons.Rounded.MoreVert, "频道操作", modifier = Modifier.size(15.dp))
+                    Icon(Icons.Rounded.MoreHoriz, "频道操作", modifier = Modifier.size(16.dp))
                 }
             }
             if (epgPreview != null) {
                 Text(
                     text = epgPreview.first,
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     color = TiviColors.TextMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -411,42 +429,51 @@ private fun ChannelRowTile(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("channel_row_${item.channel.id}"),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (isPlaying) TiviColors.AccentBlue.copy(alpha = 0.28f) else TiviColors.GlassCard.copy(alpha = 0.72f),
-            focusedContainerColor = Color.White,
-            contentColor = Color.White,
+            containerColor = if (isPlaying) TiviColors.AccentBlue.copy(alpha = 0.24f) else TiviColors.GlassCard,
+            focusedContainerColor = TiviColors.FocusSurface,
+            contentColor = TiviColors.TextPrimary,
             focusedContentColor = TiviColors.TextOnFocus
         ),
         border = ClickableSurfaceDefaults.border(
-            border = Border(BorderStroke(0.75.dp, if (isPlaying) TiviColors.AccentBlueSoft else TiviColors.GlassStroke)),
-            focusedBorder = Border(BorderStroke(1.5.dp, Color.White))
+            border = Border(
+                BorderStroke(
+                    0.65.dp,
+                    if (isPlaying) TiviColors.AccentBlueSoft.copy(alpha = 0.55f) else Color.Transparent
+                )
+            ),
+            focusedBorder = Border(BorderStroke(1.dp, TiviColors.GlassStrokeFocused))
         )
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 text = item.globalNumber.toString().padStart(2, '0'),
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = TiviColors.AccentBlueSoft
+                style = TextStyle(
+                    fontFamily = TiviInterFamily,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TiviColors.AccentBlueSoft,
+                    fontFeatureSettings = TABULAR_NUMS
+                )
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.channel.name,
-                    fontSize = 12.5.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = epgPreview?.first ?: "${item.channel.group} · ${item.channel.sources.size} 线",
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     color = TiviColors.TextMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -464,9 +491,11 @@ private fun ChannelRowTile(
                 onClick = onMore,
                 modifier = Modifier.size(48.dp),
                 containerColor = Color.Transparent,
-                borderColor = Color.Transparent
+                borderColor = Color.Transparent,
+                shape = CircleShape,
+                contentPadding = PaddingValues(0.dp)
             ) {
-                Icon(Icons.Rounded.MoreVert, "频道操作", modifier = Modifier.size(15.dp))
+                Icon(Icons.Rounded.MoreHoriz, "频道操作", modifier = Modifier.size(16.dp))
             }
         }
     }

@@ -71,6 +71,15 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  packaging {
+    resources {
+      excludes += setOf(
+        "META-INF/INDEX.LIST",
+        "META-INF/DEPENDENCIES",
+        "META-INF/io.netty.versions.properties"
+      )
+    }
+  }
 }
 
 secrets {
@@ -83,7 +92,6 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 
 dependencies {
   implementation(libs.androidx.core.ktx)
-  implementation("androidx.appcompat:appcompat:1.7.1")
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
@@ -125,7 +133,15 @@ dependencies {
   // NewPipeExtractor v0.27.2 (bundled offline in APK; paired with slim InnerTube + single WebView fallback)
   implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.2")
 
-  implementation("org.nanohttpd:nanohttpd:2.3.1")
+  // LAN Management Console: Ktor 3.6.3 Embedded Server (CIO Engine + WebSockets + kotlinx.serialization)
+  implementation(libs.ktor.server.core)
+  implementation(libs.ktor.server.cio)
+  implementation(libs.ktor.server.websockets)
+  implementation(libs.ktor.server.content.negotiation)
+  implementation(libs.ktor.serialization.kotlinx.json)
+  implementation(libs.ktor.server.default.headers)
+  implementation(libs.ktor.server.status.pages)
+  implementation(libs.ktor.server.cors)
   implementation("com.google.zxing:core:3.5.3")
   implementation(libs.okhttp)
   implementation(libs.kotlinx.coroutines.android)

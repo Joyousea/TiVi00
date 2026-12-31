@@ -4,23 +4,29 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -78,17 +84,14 @@ fun TiviTvRoot(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Subtle scrims + video gesture layer when no modal overlay is covering the screen
+        // Video gesture layer when no modal overlay is covering the screen
         if (!state.isInPip && state.overlay == OverlayMode.None) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(state.isTouchLocked) {
                         detectTapGestures(
-                            onTap = {
-                                if (state.isTouchLocked) actions.onShowHud()
-                                else actions.onShowHud()
-                            },
+                            onTap = { actions.onShowHud() },
                             onDoubleTap = {
                                 if (!state.isTouchLocked) actions.onDoubleTapVideo()
                             }
@@ -121,25 +124,24 @@ fun TiviTvRoot(
             )
         }
 
-        // Loading indicator pill (non-blocking)
+        // Loading indicator capsule (non-blocking Liquid Glass)
         AnimatedVisibility(
             visible = state.isLoading && !state.isInPip,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(180)) + scaleIn(spring(stiffness = Spring.StiffnessMediumLow), initialScale = 0.94f),
+            exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.95f),
             modifier = Modifier.align(Alignment.Center)
         ) {
             Column(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xD9070F1F))
-                    .padding(horizontal = 22.dp, vertical = 14.dp),
+                    .liquidGlass(shape = RoundedCornerShape(22.dp), tier = GlassTier.Chrome)
+                    .padding(horizontal = 24.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
                     text = state.loadingChannelName.ifBlank { state.currentChannel?.name.orEmpty() },
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TiviColors.TextPrimary
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
@@ -154,8 +156,8 @@ fun TiviTvRoot(
         if (!state.isInPip && !state.isRawMode && state.overlay == OverlayMode.None) {
             AnimatedVisibility(
                 visible = state.isHudVisible,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(tween(200)),
+                exit = fadeOut(tween(240)),
                 modifier = Modifier.fillMaxSize()
             ) {
                 Box(
@@ -163,14 +165,14 @@ fun TiviTvRoot(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                0.0f to Color(0x66000000),
-                                0.22f to Color.Transparent,
-                                0.72f to Color.Transparent,
-                                1.0f to Color(0x7A000000)
+                                0.0f to Color(0x52000000),
+                                0.24f to Color.Transparent,
+                                0.70f to Color.Transparent,
+                                1.0f to Color(0x6E000000)
                             )
                         )
                         .safeDrawingPadding()
-                        .padding(14.dp)
+                        .padding(16.dp)
                 ) {
                     RecStatusPill(
                         state = state,
@@ -206,13 +208,14 @@ fun TiviTvRoot(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .safeDrawingPadding()
-                    .padding(14.dp),
-                shape = RoundedCornerShape(18.dp)
+                    .padding(16.dp),
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp)
             ) {
                 Text(
                     if (state.isTouchLocked) "轻触解锁触控" else "退出纯净观影",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
         }
@@ -223,7 +226,7 @@ fun TiviTvRoot(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .safeDrawingPadding()
-                .padding(top = 72.dp, end = 20.dp)
+                .padding(top = 76.dp, end = 18.dp)
         )
         FloatingPillBanner(
             text = state.gestureHudText,

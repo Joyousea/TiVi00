@@ -13,6 +13,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -21,6 +24,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
@@ -70,7 +74,7 @@ class LocalWebServerAndUtilsTest {
                 // GET /
                 client.newCall(Request.Builder().url("$baseUrl/").get().build()).execute().use { res ->
                     assertEquals(200, res.code)
-                    val html = res.body?.string().orEmpty()
+                    val html = res.body.string().orEmpty()
                     assertTrue(html.contains("TiviAuto Pro 控制台"))
                 }
 
@@ -94,7 +98,7 @@ class LocalWebServerAndUtilsTest {
                         .build()
                 ).execute().use { res ->
                     assertEquals(200, res.code)
-                    assertTrue(res.body?.string().orEmpty().contains("\"ok\":true"))
+                    assertTrue(res.body.string().orEmpty().contains("\"ok\":true"))
                 }
 
                 val channels = repo.getChannelsSnapshot()
@@ -109,7 +113,7 @@ class LocalWebServerAndUtilsTest {
                         .build()
                 ).execute().use { res ->
                     assertEquals(200, res.code)
-                    assertTrue(res.body?.string().orEmpty().contains("\"format\":\"tvauto\""))
+                    assertTrue(res.body.string().orEmpty().contains("\"format\":\"tvauto\""))
                 }
 
                 // GET /api/export/txt
@@ -117,7 +121,7 @@ class LocalWebServerAndUtilsTest {
                     assertEquals(200, res.code)
                     val disposition = res.header("Content-Disposition").orEmpty()
                     assertTrue(disposition.contains("attachment; filename=\"tiviauto_channels_"))
-                    assertTrue(res.body?.string().orEmpty().contains("\"湖南卫视测试\",\"https://mgtv.com\";"))
+                    assertTrue(res.body.string().orEmpty().contains("\"湖南卫视测试\",\"https://mgtv.com\";"))
                 }
 
                 // GET /api/export/m3u
@@ -125,7 +129,7 @@ class LocalWebServerAndUtilsTest {
                     assertEquals(200, res.code)
                     val disposition = res.header("Content-Disposition").orEmpty()
                     assertTrue(disposition.contains(".m3u\""))
-                    assertTrue(res.body?.string().orEmpty().startsWith("#EXTM3U"))
+                    assertTrue(res.body.string().orEmpty().startsWith("#EXTM3U"))
                 }
 
                 // POST /api/remote
@@ -195,7 +199,7 @@ class LocalWebServerAndUtilsTest {
                 client.newCall(Request.Builder().url("$baseUrl/api/status").get().build()).execute().use { res ->
                     assertEquals(200, res.code)
                     assertEquals("nosniff", res.header("X-Content-Type-Options"))
-                    val body = res.body?.string().orEmpty()
+                    val body = res.body.string().orEmpty()
                     assertTrue(body.contains("\"channelName\":\"CCTV-1 综合\""))
                     assertTrue(body.contains("\"volumePercent\":66"))
                 }
@@ -231,13 +235,13 @@ class LocalWebServerAndUtilsTest {
                         .build()
                 ).execute().use { res ->
                     assertEquals(200, res.code)
-                    assertTrue(res.body?.string().orEmpty().contains("\"isFavorite\":true"))
+                    assertTrue(res.body.string().orEmpty().contains("\"isFavorite\":true"))
                 }
 
                 // Export JSON backup
                 client.newCall(Request.Builder().url("$baseUrl/api/export/json").get().build()).execute().use { res ->
                     assertEquals(200, res.code)
-                    val body = res.body?.string().orEmpty()
+                    val body = res.body.string().orEmpty()
                     assertTrue(body.contains("tiviauto-backup-v1"))
                     assertTrue(body.contains("批量测试A"))
                 }
@@ -251,7 +255,7 @@ class LocalWebServerAndUtilsTest {
                         .build()
                 ).execute().use { res ->
                     assertEquals(200, res.code)
-                    assertTrue(res.body?.string().orEmpty().contains("\"deletedCount\":2"))
+                    assertTrue(res.body.string().orEmpty().contains("\"deletedCount\":2"))
                 }
 
                 // Extended remote commands
@@ -321,7 +325,7 @@ class LocalWebServerAndUtilsTest {
                         .build()
                 ).execute().use { res ->
                     assertEquals(200, res.code)
-                    val body = res.body?.string().orEmpty()
+                    val body = res.body.string().orEmpty()
                     assertTrue(body.contains("\"mode\":\"temporary\""))
                     assertTrue(body.contains("https://www.youtube.com/live/abc123"))
                 }
@@ -335,7 +339,7 @@ class LocalWebServerAndUtilsTest {
                         .build()
                 ).execute().use { res ->
                     assertEquals(200, res.code)
-                    val body = res.body?.string().orEmpty()
+                    val body = res.body.string().orEmpty()
                     assertTrue(body.contains("\"mode\":\"saved_favorite\""))
                     assertTrue(body.contains("\"engine\":\"EXO\""))
                     assertTrue(body.contains("\"hasCustomHeaders\":true"))
@@ -410,7 +414,7 @@ class LocalWebServerAndUtilsTest {
                     .build()
             ).execute().use { res ->
                 assertEquals(200, res.code)
-                assertTrue(res.body?.string().orEmpty().contains("\"ok\":true"))
+                assertTrue(res.body.string().orEmpty().contains("\"ok\":true"))
             }
 
             // Delete a single source line via POST /api/channels action=delete_source
@@ -421,7 +425,7 @@ class LocalWebServerAndUtilsTest {
                     .build()
             ).execute().use { res ->
                 assertEquals(200, res.code)
-                val body = res.body?.string().orEmpty()
+                val body = res.body.string().orEmpty()
                 assertTrue(body.contains("\"ok\":true"))
                 assertTrue(body.contains("\"channelRemoved\":false"))
             }
@@ -429,7 +433,7 @@ class LocalWebServerAndUtilsTest {
             // Verify /api/status reports dismissed counts
             client.newCall(Request.Builder().url("$baseUrl/api/status").build()).execute().use { res ->
                 assertEquals(200, res.code)
-                val body = res.body?.string().orEmpty()
+                val body = res.body.string().orEmpty()
                 assertTrue(body.contains("\"dismissedBuiltinChannels\":1"))
                 assertTrue(body.contains("\"dismissedBuiltinSources\":1"))
             }
@@ -442,7 +446,7 @@ class LocalWebServerAndUtilsTest {
                     .build()
             ).execute().use { res ->
                 assertEquals(200, res.code)
-                val body = res.body?.string().orEmpty()
+                val body = res.body.string().orEmpty()
                 assertTrue(body.contains("\"ok\":true"))
                 assertTrue(body.contains("\"restoredChannels\":1"))
             }
@@ -545,6 +549,80 @@ class LocalWebServerAndUtilsTest {
                 events
             )
         } finally {
+            client.connectionPool.evictAll()
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `ktor cio websocket endpoint pushes initial status, answers ping, and executes remote commands`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = Repository.getInstance(context)
+        val events = mutableListOf<String>()
+        val server = LocalWebServer.startAvailable(
+            context = context,
+            repository = repo,
+            remoteListener = object : LocalWebServer.RemoteControlListener {
+                override fun onRemoteUp() { events.add("UP") }
+                override fun onRemoteDown() = Unit
+                override fun onRemoteNextSource() = Unit
+                override fun onRemoteToggleRawMode() = Unit
+                override fun onRemoteReload() = Unit
+                override fun onRemotePlayChannel(channelId: String) = Unit
+                override fun getStatusSnapshot() = LocalWebServer.PlayerStatusSnapshot(
+                    channelName = "WS 实时测试台",
+                    channelNumber = 7,
+                    engineType = "EXO"
+                )
+            },
+            preferredPort = 18160
+        )
+
+        val client = OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+
+        val statusLatch = CountDownLatch(1)
+        val pongLatch = CountDownLatch(1)
+        val ackLatch = CountDownLatch(1)
+        val messages = mutableListOf<String>()
+
+        try {
+            val wsRequest = Request.Builder()
+                .url("ws://127.0.0.1:${server.boundPort}/ws")
+                .build()
+
+            val ws = client.newWebSocket(wsRequest, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send("""{"type":"ping","clientTs":12345}""")
+                    webSocket.send("""{"type":"command","command":"UP"}""")
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    synchronized(messages) { messages.add(text) }
+                    if (text.contains("\"type\":\"status\"") && text.contains("WS 实时测试台")) {
+                        statusLatch.countDown()
+                    }
+                    if (text.contains("\"type\":\"pong\"") && text.contains("\"clientTs\":12345")) {
+                        pongLatch.countDown()
+                    }
+                    if (text.contains("\"type\":\"ack\"") && text.contains("\"command\":\"UP\"") && text.contains("\"ok\":true")) {
+                        ackLatch.countDown()
+                    }
+                }
+            })
+
+            assertTrue("Expected initial WS status push: $messages", statusLatch.await(5, TimeUnit.SECONDS))
+            assertTrue("Expected WS pong reply: $messages", pongLatch.await(5, TimeUnit.SECONDS))
+            assertTrue("Expected WS command ack: $messages", ackLatch.await(5, TimeUnit.SECONDS))
+            assertTrue(messages.any { it.contains(LocalWebServer.SERVER_ENGINE_LABEL) })
+
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(listOf("UP"), events)
+            ws.close(1000, "done")
+        } finally {
+            client.dispatcher.executorService.shutdown()
             client.connectionPool.evictAll()
             server.stop()
         }

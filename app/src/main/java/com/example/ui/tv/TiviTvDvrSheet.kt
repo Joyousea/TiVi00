@@ -1,21 +1,22 @@
 package com.example.ui.tv
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -25,11 +26,13 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,52 +56,63 @@ fun TiviTvDvrSheet(
     modifier: Modifier = Modifier
 ) {
     val active = state.activeRecording
-    val filtered = state.recordings.filter { item ->
-        when (state.dvrFilter) {
-            DvrRecordingFilter.ALL -> true
-            DvrRecordingFilter.COMPLETED -> item.status == RecordingStatus.COMPLETED
-            DvrRecordingFilter.CONVERTIBLE_TS -> !item.isMp4Container() && item.canExportToMp4()
-            DvrRecordingFilter.PARTIAL -> item.status == RecordingStatus.PARTIAL
+    val filtered = remember(state.recordings, state.dvrFilter) {
+        state.recordings.filter { item ->
+            when (state.dvrFilter) {
+                DvrRecordingFilter.ALL -> true
+                DvrRecordingFilter.COMPLETED -> item.status == RecordingStatus.COMPLETED
+                DvrRecordingFilter.CONVERTIBLE_TS -> !item.isMp4Container() && item.canExportToMp4()
+                DvrRecordingFilter.PARTIAL -> item.status == RecordingStatus.PARTIAL
+            }
         }
     }
-    val dateFmt = SimpleDateFormat("MM-dd HH:mm", Locale.US)
+    val dateFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.US) }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(TiviColors.GlassScrim)
-            .clickable(onClick = actions::onCloseOverlay),
+            .clickable(onClick = actions::onCloseOverlay)
+            .safeDrawingPadding(),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .widthIn(min = 360.dp, max = 680.dp)
+                .widthIn(min = 380.dp, max = 720.dp)
                 .fillMaxWidth(0.92f)
                 .fillMaxHeight(0.88f)
-                .clip(RoundedCornerShape(22.dp))
-                .background(TiviColors.GlassPanel)
-                .border(0.85.dp, TiviColors.GlassStroke, RoundedCornerShape(22.dp))
+                .liquidGlass(shape = RoundedCornerShape(28.dp), tier = GlassTier.Sheet)
                 .clickable(enabled = false) {}
-                .padding(14.dp)
+                .padding(horizontal = 18.dp, vertical = 14.dp)
                 .testTag("dvr_sheet_panel"),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Header + Record Start/Stop
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("录像中心（DVR）", fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "录像中心",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.3).sp,
+                        color = TiviColors.TextPrimary
+                    )
                     Text(
                         if (active != null) {
                             "正在录制：${active.channelName} · ${StreamRecorderMath.formatDuration(active.durationSec)} · ${StreamRecorderMath.formatBytes(active.bytesWritten)}"
                         } else {
-                            "共 ${state.recordings.size} 段录像 · 元数据已迁移至 Room"
+                            "共 ${state.recordings.size} 段录像 · 本地安全存储"
                         },
-                        fontSize = 11.sp,
-                        color = if (active != null) TiviColors.AccentRose else TiviColors.TextMuted,
+                        style = TextStyle(
+                            fontFamily = TiviInterFamily,
+                            fontSize = 11.5.sp,
+                            color = if (active != null) TiviColors.AccentRose else TiviColors.TextMuted,
+                            fontFeatureSettings = TABULAR_NUMS
+                        ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -106,62 +120,101 @@ fun TiviTvDvrSheet(
                 GlassActionButton(
                     onClick = actions::onToggleRecordCurrent,
                     containerColor = if (active != null) TiviColors.AccentRose else TiviColors.AccentBlue,
-                    shape = RoundedCornerShape(12.dp),
+                    borderColor = Color.White.copy(alpha = 0.25f),
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     modifier = Modifier.testTag("dvr_record_toggle_button")
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(
                             if (active != null) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord,
                             contentDescription = if (active != null) "停止录制" else "开始录制",
                             modifier = Modifier.size(16.dp)
                         )
-                        Text(if (active != null) "停止" else "录制当前台", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(
+                            if (active != null) "停止录制" else "录制当前台",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
                     }
                 }
                 GlassActionButton(
                     onClick = actions::onCloseOverlay,
                     modifier = Modifier.size(48.dp),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(0.dp)
                 ) {
                     Icon(Icons.Rounded.Close, "关闭录像中心", modifier = Modifier.size(18.dp))
                 }
             }
 
-            // Compact Policy Strip
+            // Policy Capsule Strip
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                GlassActionButton(onClick = actions::onCycleDvrFormat, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
-                    Text("格式：${state.dvrSettings.format.shortBadge}", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                GlassActionButton(
+                    onClick = actions::onCycleDvrFormat,
+                    modifier = Modifier.weight(1f),
+                    containerColor = TiviColors.GlassCard,
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("格式 · ${state.dvrSettings.format.shortBadge}", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
-                GlassActionButton(onClick = actions::onCycleDvrQuality, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
-                    Text("画质：${if (state.dvrSettings.qualityPolicy.name == "BEST") "最高" else "均衡"}", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                GlassActionButton(
+                    onClick = actions::onCycleDvrQuality,
+                    modifier = Modifier.weight(1f),
+                    containerColor = TiviColors.GlassCard,
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("画质 · ${if (state.dvrSettings.qualityPolicy.name == "BEST") "最高" else "均衡"}", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
-                GlassActionButton(onClick = actions::onCycleDvrReconnect, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
-                    Text("续录：${state.dvrSettings.reconnectPolicy.displayName.take(4)}", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                GlassActionButton(
+                    onClick = actions::onCycleDvrReconnect,
+                    modifier = Modifier.weight(1f),
+                    containerColor = TiviColors.GlassCard,
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("续录 · ${state.dvrSettings.reconnectPolicy.displayName.take(4)}", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
-                GlassActionButton(onClick = actions::onPickSafFolder, shape = RoundedCornerShape(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Icon(Icons.Rounded.FolderOpen, "选择保存目录", modifier = Modifier.size(14.dp))
-                        Text("目录", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                GlassActionButton(
+                    onClick = actions::onPickSafFolder,
+                    containerColor = TiviColors.GlassCard,
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Icon(Icons.Rounded.FolderOpen, "选择保存目录", modifier = Modifier.size(15.dp))
+                        Text("目录", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
 
-            // Filter Chips
+            // Apple Segmented Filter Control
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(CircleShape)
+                    .background(TiviColors.GlassRecessed)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 DvrRecordingFilter.entries.forEach { f ->
                     val selected = state.dvrFilter == f
                     GlassActionButton(
                         onClick = { actions.onSetDvrFilter(f) },
-                        containerColor = if (selected) TiviColors.AccentBlue else Color(0x22FFFFFF),
-                        shape = RoundedCornerShape(10.dp)
+                        modifier = Modifier.weight(1f),
+                        containerColor = if (selected) TiviColors.GlassCardElevated else Color.Transparent,
+                        borderColor = if (selected) TiviColors.GlassStrokeStrong else Color.Transparent,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(vertical = 8.dp)
                     ) {
-                        Text(f.label, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            f.label,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -174,14 +227,25 @@ fun TiviTvDvrSheet(
                         .weight(1f),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("当前筛选条件下暂无录像", fontSize = 12.5.sp, color = TiviColors.TextMuted)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.FiberManualRecord,
+                            contentDescription = null,
+                            tint = TiviColors.TextMuted.copy(alpha = 0.5f),
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Text("当前筛选条件下暂无录像", fontSize = 13.sp, color = TiviColors.TextMuted)
+                    }
                 }
             } else {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     items(filtered, key = { it.id }) { item ->
                         DvrRowCard(
@@ -211,7 +275,7 @@ private fun DvrRowCard(
     val isActive = item.status == RecordingStatus.RECORDING || item.status == RecordingStatus.RECONNECTING
     val canOperate = !isActive && remuxPct == null && item.bytesWritten > 0L
     val statusText = when {
-        remuxPct != null -> "转MP4 ${remuxPct}%"
+        remuxPct != null -> "转MP4 $remuxPct%"
         item.status == RecordingStatus.RECORDING -> "录制中"
         item.status == RecordingStatus.RECONNECTING -> "续录中"
         item.status == RecordingStatus.COMPLETED -> "已完成"
@@ -221,26 +285,24 @@ private fun DvrRowCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(TiviColors.GlassCard)
-            .border(0.75.dp, TiviColors.GlassStroke, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .liquidGlass(shape = RoundedCornerShape(16.dp), tier = GlassTier.Card)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     if (item.programTitle.isNotBlank()) "${item.channelName} · ${item.programTitle}" else item.channelName,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TiviColors.TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                TinyBadge(item.displayFormatTag(), TiviColors.AccentRose.copy(alpha = 0.35f), Color.White)
-                TinyBadge(statusText, TiviColors.AccentBlue.copy(alpha = 0.25f), TiviColors.AccentBlueSoft)
+                TinyBadge(item.displayFormatTag(), TiviColors.AccentRose.copy(alpha = 0.28f), TiviColors.TextPrimary)
+                TinyBadge(statusText, TiviColors.AccentBlue.copy(alpha = 0.20f), TiviColors.AccentBlueSoft)
             }
             Text(
                 listOf(
@@ -249,31 +311,53 @@ private fun DvrRowCard(
                     StreamRecorderMath.formatBytes(item.bytesWritten),
                     item.storageLabel
                 ).filter { it.isNotBlank() }.joinToString(" · "),
-                fontSize = 10.5.sp,
-                color = TiviColors.TextMuted,
+                style = TextStyle(
+                    fontFamily = TiviInterFamily,
+                    fontSize = 11.sp,
+                    color = TiviColors.TextMuted,
+                    fontFeatureSettings = TABULAR_NUMS
+                ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
-        GlassActionButton(onClick = onExport, enabled = canOperate, shape = RoundedCornerShape(10.dp)) {
-            Text(if (remuxPct != null) "${remuxPct}%" else if (item.isMp4Container()) "导出" else "转MP4", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        GlassActionButton(
+            onClick = onExport,
+            enabled = canOperate,
+            shape = CircleShape,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Text(
+                if (remuxPct != null) "$remuxPct%" else if (item.isMp4Container()) "导出" else "转MP4",
+                style = TextStyle(
+                    fontFamily = TiviInterFamily,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = TABULAR_NUMS
+                )
+            )
         }
         GlassActionButton(
             onClick = onPlay,
             enabled = canOperate,
             containerColor = TiviColors.AccentBlue,
-            shape = RoundedCornerShape(10.dp)
+            borderColor = Color.Transparent,
+            modifier = Modifier.size(48.dp),
+            shape = CircleShape,
+            contentPadding = PaddingValues(0.dp)
         ) {
-            Icon(Icons.Rounded.PlayArrow, "回放录像", modifier = Modifier.size(18.dp))
+            Icon(Icons.Rounded.PlayArrow, "回放录像", modifier = Modifier.size(20.dp))
         }
         GlassActionButton(
             onClick = onDelete,
             enabled = !isActive && remuxPct == null,
             modifier = Modifier.size(48.dp),
-            containerColor = TiviColors.AccentRose.copy(alpha = 0.2f),
-            shape = RoundedCornerShape(10.dp)
+            containerColor = TiviColors.AccentRose.copy(alpha = 0.16f),
+            borderColor = TiviColors.AccentRose.copy(alpha = 0.35f),
+            shape = CircleShape,
+            contentPadding = PaddingValues(0.dp)
         ) {
-            Icon(Icons.Rounded.Delete, "删除录像", tint = TiviColors.AccentRose, modifier = Modifier.size(16.dp))
+            Icon(Icons.Rounded.Delete, "删除录像", tint = TiviColors.AccentRose, modifier = Modifier.size(17.dp))
         }
     }
 }

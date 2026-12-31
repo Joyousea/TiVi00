@@ -275,7 +275,7 @@ object NewPipeYouTubeExtractor {
             .build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use null
-            val body = resp.body?.string().orEmpty()
+            val body = resp.body.string()
             if (body.isBlank()) return@use null
             val json = org.json.JSONObject(body)
             val tag = json.optString("tag_name").trim()
@@ -421,7 +421,7 @@ object NewPipeYouTubeExtractor {
                         .mapNotNull { mapStreamItem(it) }
                     if (items.isEmpty()) return@runCatching null
                     return@runCatching YouTubeStreamResolver.YouTubePlaylistInfo(
-                        title = info.name?.ifBlank { null } ?: "YouTube 播放列表",
+                        title = info.name.ifBlank { "YouTube 播放列表" },
                         sourceUrl = normalized,
                         videos = items
                     )
@@ -442,7 +442,7 @@ object NewPipeYouTubeExtractor {
                         .mapNotNull { mapStreamItem(it) }
                     if (items.isNotEmpty()) {
                         return@runCatching YouTubeStreamResolver.YouTubePlaylistInfo(
-                            title = channelInfo.name?.ifBlank { null } ?: YouTubeStreamResolver.deriveFallbackTitle(normalized),
+                            title = channelInfo.name.ifBlank { YouTubeStreamResolver.deriveFallbackTitle(normalized) },
                             sourceUrl = normalized,
                             videos = items
                         )
@@ -463,9 +463,9 @@ object NewPipeYouTubeExtractor {
                     .mapNotNull { mapStreamItem(it) }
                 if (plItems.isEmpty()) return@runCatching null
                 YouTubeStreamResolver.YouTubePlaylistInfo(
-                    title = plInfo.name?.ifBlank { null }
-                        ?: channelInfo.name?.ifBlank { null }
-                        ?: YouTubeStreamResolver.deriveFallbackTitle(normalized),
+                    title = plInfo.name.ifBlank {
+                        channelInfo.name.ifBlank { YouTubeStreamResolver.deriveFallbackTitle(normalized) }
+                    },
                     sourceUrl = normalized,
                     videos = plItems
                 )
@@ -476,7 +476,7 @@ object NewPipeYouTubeExtractor {
     }
 
     private fun mapStreamItem(item: StreamInfoItem): YouTubeStreamResolver.YouTubeVideoItem? {
-        val url = item.url ?: return null
+        val url = item.url.ifBlank { return null }
         val id = YouTubeStreamResolver.extractDirectVideoId(url) ?: return null
         val isLive = item.streamType == StreamType.LIVE_STREAM ||
             item.streamType == StreamType.AUDIO_LIVE_STREAM
@@ -484,7 +484,7 @@ object NewPipeYouTubeExtractor {
         val meta = item.textualUploadDate.orEmpty()
         return YouTubeStreamResolver.YouTubeVideoItem(
             videoId = id,
-            title = item.name?.trim().orEmpty().ifBlank { id },
+            title = item.name.trim().ifBlank { id },
             durationText = dur,
             metaText = meta,
             isLive = isLive
@@ -538,6 +538,7 @@ object NewPipeYouTubeExtractor {
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun parseHeight(stream: VideoStream): Int {
         if (stream.height > 0) return stream.height
         val res = stream.resolution.orEmpty()
@@ -586,7 +587,7 @@ object NewPipeYouTubeExtractor {
                 if (resp.code == 429) {
                     throw ReCaptchaException("reCaptcha Challenge requested", url)
                 }
-                val responseBody = resp.body?.string()
+                val responseBody = resp.body.string()
                 val latestUrl = resp.request.url.toString()
                 return Response(
                     resp.code,

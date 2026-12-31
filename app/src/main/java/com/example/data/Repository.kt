@@ -681,7 +681,7 @@ class Repository private constructor(private val appContext: Context) {
             val response = probeHttpClient.newCall(req).execute()
             try {
                 if (response.code !in 200..299) return@runCatching Long.MAX_VALUE
-                val body = response.body?.source() ?: return@runCatching Long.MAX_VALUE
+                val body = response.body.source()
                 val buf = ByteArray(PROBE_SAMPLE_BYTES); val read = body.read(buf, 0, buf.size)
                 if (read > 0) {
                     val sample = String(buf, 0, read, Charsets.UTF_8).lowercase()
@@ -711,7 +711,7 @@ class Repository private constructor(private val appContext: Context) {
                 val req = Request.Builder().url(url).header("User-Agent", DEFAULT_FETCH_USER_AGENT).header("Accept", "*/*").get().build()
                 epgHttpClient.newCall(req).execute().use { res ->
                     if (!res.isSuccessful) return@use
-                    val rawStream = res.body?.byteStream() ?: return@use
+                    val rawStream = res.body.byteStream()
                     parseXmltvStream(rawStream, url.lowercase().endsWith(".gz"), whitelist, nowMs - EPG_PAST_WINDOW_MS, nowMs + EPG_FUTURE_WINDOW_MS, merged)
                 }
             }
@@ -756,7 +756,7 @@ class Repository private constructor(private val appContext: Context) {
             val req = Request.Builder().url(reqUrl).header("User-Agent", DEFAULT_FETCH_USER_AGENT).header("Accept", "*/*").get().build()
             httpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) { lastEx = IllegalStateException("HTTP ${res.code}: $label"); return@use }
-                val bytes = res.body?.bytes() ?: ByteArray(0)
+                val bytes = res.body.bytes()
                 val body = decodePlaylistBytes(bytes)
                 if (!body.contains(M3U_MAGIC_HEADER, ignoreCase = true)) { lastEx = IllegalStateException("响应非有效 #EXTM3U: $label"); return@use }
                 if (mirrorHost != null) preferredMirror.set(mirrorHost)
@@ -774,7 +774,7 @@ class Repository private constructor(private val appContext: Context) {
             val req = Request.Builder().url(reqUrl).header("User-Agent", DEFAULT_BROWSER_UA).header("Accept", "*/*").get().build()
             permissivePlaylistClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) { lastEx = IllegalStateException("HTTP ${res.code}: $label"); return@use }
-                val bytes = res.body?.bytes() ?: ByteArray(0)
+                val bytes = res.body.bytes()
                 val body = decodePlaylistBytes(bytes)
                 if (body.isBlank()) { lastEx = IllegalStateException("响应内容为空: $label"); return@use }
                 if (mirrorHost != null) preferredMirror.set(mirrorHost)
